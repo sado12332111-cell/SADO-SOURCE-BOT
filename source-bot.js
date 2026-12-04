@@ -123,7 +123,7 @@ const publishSourceToDiscord = async (channelId, item) => {
   const cleanTitle = (rawTitle || "Steal_a_Brainrot").slice(0, 180);
   const codeText = String(item.code || "").trim();
 
-  if (!codeText || codeText.length < 20) return false;
+  if (!codeText || codeText.length < 25) return false;
 
   const isObfuscatedOrLoaderOnly =
     codeText.length < 140 &&
@@ -133,14 +133,17 @@ const publishSourceToDiscord = async (channelId, item) => {
 
   if (isObfuscatedOrLoaderOnly) return false;
 
-  const isRobloxRelevant =
-    /\b(game|workspace|players|replicatedstorage|runservice|userinputservice|tweenservice|httpservice|localplayer|character|humanoid|fireemote|firetouchinterest|getgenv|roblox|brainrot)\b/i.test(
-      codeText
+  const combinedText = `${cleanTitle} ${String(item.origin || "")} ${codeText}`;
+  const isStrictStealABrainrot =
+    /\b(steal\s*a\s*brainrot|brainrot|stealabrainrot|base\s*lock|lock\s*base|auto\s*steal)\b/i.test(
+      combinedText
     ) ||
-    String(item.origin || "").toLowerCase().includes("scriptblox") ||
-    String(item.origin || "").toLowerCase().includes("channel");
+    (String(item.origin || "").toLowerCase().includes("channel") &&
+      /\b(game|workspace|players|replicatedstorage|localplayer|fireemote|firetouchinterest|getgenv)\b/i.test(
+        codeText
+      ));
 
-  if (!isRobloxRelevant) return false;
+  if (!isStrictStealABrainrot) return false;
 
   const safeFileName =
     cleanTitle
@@ -189,7 +192,8 @@ const fetchFromScriptBlox = async () => {
   const results = [];
   const endpoints = [
     "https://scriptblox.com/api/script/search?q=steal%20a%20brainrot&mode=free&page=1",
-    "https://scriptblox.com/api/script/search?q=steal%20a%20brainrot&page=1"
+    "https://scriptblox.com/api/script/search?q=steal%20a%20brainrot&page=1",
+    "https://scriptblox.com/api/script/search?q=brainrot&mode=free&page=1"
   ];
 
   for (const url of endpoints) {
@@ -203,12 +207,14 @@ const fetchFromScriptBlox = async () => {
         if (STATE.postedIds.includes(uniqueId)) continue;
         if (sc.isPatched) continue;
 
+        const gameName = String((sc.game && sc.game.name) || "");
+        const titleStr = String(sc.title || "");
         const scriptCode = String(sc.script || "").trim();
         if (!scriptCode) continue;
 
-        const rawName = String(sc.title || "Steal a Brainrot")
-          .replace(/\bscript(s)?\b/gi, "")
-          .trim();
+        if (!/brainrot|steal/i.test(`${titleStr} ${gameName} ${scriptCode}`)) continue;
+
+        const rawName = titleStr.replace(/\bscript(s)?\b/gi, "").trim();
         results.push({
           uniqueId,
           title: rawName || "Steal a Brainrot",
@@ -227,9 +233,10 @@ const fetchFromScriptBlox = async () => {
 const fetchFromGitHub = async () => {
   const results = [];
   const queries = [
-    "steal a brainrot lua",
-    "steal a brainrot roblox language:Lua",
-    "brainrot lua language:Lua"
+    '"steal a brainrot" lua',
+    '"steal a brainrot" roblox',
+    'stealabrainrot lua',
+    'brainrot auto steal lua'
   ];
 
   for (const qText of queries) {
@@ -243,6 +250,9 @@ const fetchFromGitHub = async () => {
 
       for (const repo of repos) {
         if (results.length >= 6) break;
+        const repoMetaText = `${repo.name || ""} ${repo.description || ""} ${repo.full_name || ""}`;
+        if (!/brainrot|steal/i.test(repoMetaText)) continue;
+
         const uniqueId = `gh_${repo.id}_${repo.pushed_at}`;
         if (STATE.postedIds.includes(uniqueId)) continue;
 
