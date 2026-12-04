@@ -1,0 +1,12 @@
+{
+"name": "auto-source-discord-bot",
+"version": "1.0.0",
+"description": "Automatic Lua/Roblox Open-Source Script Scraper and Discord Publisher Bot",
+"main": "source-bot.js",
+"scripts": {
+"start": "node source-bot.js"
+},
+"dependencies": {
+"ws": "^8.18.0"
+}
+}
