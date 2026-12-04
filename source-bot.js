@@ -116,9 +116,8 @@ const discordApi = (endpoint, method = "GET", body = null) => {
 const publishSourceToDiscord = async (channelId, item) => {
   if (!channelId) return false;
 
-  const cleanTitle = String(item.title || "Yeni Open-Source Script").slice(0, 200);
-  const gameName = String(item.game || "Universal / Roblox").slice(0, 100);
-  const sourceOrigin = String(item.origin || "Auto Scraper").slice(0, 80);
+  const rawTitle = String(item.title || "Roblox_Source").replace(/\bscript(s)?\b/gi, "").trim();
+  const cleanTitle = (rawTitle || "Roblox_Source").slice(0, 180);
   const codeText = String(item.code || "").trim();
 
   if (!codeText || codeText.length < 20) return false;
@@ -131,25 +130,28 @@ const publishSourceToDiscord = async (channelId, item) => {
 
   if (isObfuscatedOrLoaderOnly) return false;
 
+  const isRobloxRelevant =
+    /\b(game|workspace|players|replicatedstorage|runservice|userinputservice|tweenservice|httpservice|localplayer|character|humanoid|fireemote|firetouchinterest|getgenv|roblox)\b/i.test(
+      codeText
+    ) ||
+    String(item.origin || "").toLowerCase().includes("scriptblox") ||
+    String(item.origin || "").toLowerCase().includes("channel");
+
+  if (!isRobloxRelevant) return false;
+
   const safeFileName =
     cleanTitle
       .replace(/[^a-zA-Z0-9_-]+/g, "_")
       .replace(/^_+|_+$/g, "")
-      .slice(0, 40) || "script_source";
+      .slice(0, 40) || "roblox_source";
 
-  const previewSnippet = codeText.slice(0, 900).replace(/```/g, "'''");
+  const previewSnippet = codeText.slice(0, 1200).replace(/```/g, "'''");
 
   const embedObj = {
-    title: `📜 ${cleanTitle}`,
-    description:
-      `**Oyun:** \`${gameName}\`\n` +
-      `**Mənbə:** \`${sourceOrigin}\`\n` +
-      `**Ölçü:** \`${codeText.length} simvol\`\n\n` +
-      `\`\`\`lua\n${previewSnippet}${
-        codeText.length > 900 ? "\n-- Tam kod aşağıdakı .lua faylındadır..." : ""
-      }\n\`\`\``,
+    title: `🧩 ${cleanTitle}`,
+    description: `\`\`\`lua\n${previewSnippet}\n\`\`\``,
     color: 2469099,
-    footer: { text: "Auto Source System • Tam source faylı əlavə olunub" },
+    footer: { text: "Roblox Source" },
     timestamp: new Date().toISOString()
   };
 
@@ -206,9 +208,9 @@ const fetchFromScriptBlox = async () => {
 
       results.push({
         uniqueId,
-        title: sc.title || "ScriptBlox Source",
-        game: sc.game && sc.game.name ? sc.game.name : "Universal",
-        origin: "ScriptBlox Open-Source",
+        title: sc.title || "Roblox Source",
+        game: sc.game && sc.game.name ? sc.game.name : "Roblox",
+        origin: "ScriptBlox",
         code: scriptCode
       });
     }
@@ -221,9 +223,9 @@ const fetchFromScriptBlox = async () => {
 const fetchFromGitHub = async () => {
   const results = [];
   const queries = [
-    "roblox lua script language:Lua",
-    "roblox executor script lua",
-    "aimbot esp lua roblox"
+    "roblox lua language:Lua",
+    "roblox gui aimbot esp lua",
+    "roblox game.Players lua"
   ];
 
   for (const qText of queries) {
@@ -262,7 +264,7 @@ const fetchFromGitHub = async () => {
               results.push({
                 uniqueId,
                 title: `${repo.name} (${luaFile.name})`,
-                game: "Roblox Lua Source",
+                game: "Roblox",
                 origin: `GitHub • ${repo.full_name}`,
                 code: rawCode.trim()
               });
@@ -479,7 +481,7 @@ const connectDiscordGateway = () => {
           await publishSourceToDiscord(STATE.targetChannelId, {
             uniqueId: msgId,
             title: extractedTitle,
-            game: "Discord Shared Source",
+            game: "Roblox",
             origin: `Channel #${incomingChannelId.slice(-4)}`,
             code: extractedCode
           }).catch(() => {});
@@ -501,7 +503,7 @@ const connectDiscordGateway = () => {
           await discordApi(`/interactions/${data.id}/${data.token}/callback`, "POST", {
             type: 4,
             data: {
-              content: `✅ **Hədəf kanal təyin edildi!** Bundan sonra tapılan bütün təzə open-source skriptlər <#${chosenChannelId}> kanalına avtomatik göndəriləcək.`
+              content: `✅ **Hədəf kanal təyin edildi!** Bundan sonra Roblox sourceləri <#${chosenChannelId}> kanalına avtomatik göndəriləcək.`
             }
           });
           return;
@@ -517,7 +519,7 @@ const connectDiscordGateway = () => {
           await discordApi(`/interactions/${data.id}/${data.token}/callback`, "POST", {
             type: 4,
             data: {
-              content: `👀 **Mənbə kanalı əlavə edildi:** \`${watchId}\`\nBu kanala atılan bütün təzə Lua faylları və kod blokları avtomatik sənin kanalına kopyalanacaq!`
+              content: `👀 **Mənbə kanalı əlavə edildi:** \`${watchId}\`\nBu kanala atılan təzə Roblox Lua faylları və kod blokları avtomatik sənin kanalına kopyalanacaq!`
             }
           });
           return;
@@ -532,7 +534,7 @@ const connectDiscordGateway = () => {
             type: 4,
             data: {
               content: STATE.autoEnabled
-                ? "🟢 **Avtomatik source paylaşımı AKTİV edildi!** (Hər 10 dəqiqədən bir təzə sourcelər yoxlanacaq)"
+                ? "🟢 **Avtomatik Roblox source paylaşımı AKTİV edildi!** (Hər 10 dəqiqədən bir yoxlanacaq)"
                 : "🔴 **Avtomatik source paylaşımı DAYANDIRILDI.**"
             }
           });
@@ -547,7 +549,7 @@ const connectDiscordGateway = () => {
           const result = await runAutoScrapeCycle(3);
           const msg = result.reason
             ? `⚠️ ${result.reason}`
-            : `✅ Axtarış bitdi! **${result.postedCount}** yeni open-source skript <#${STATE.targetChannelId}> kanalına atıldı. *(Tapılan: GitHub ${result.ghCount}, ScriptBlox ${result.sbCount})*`;
+            : `✅ Axtarış bitdi! **${result.postedCount}** yeni Roblox source <#${STATE.targetChannelId}> kanalına atıldı. *(Tapılan: GitHub ${result.ghCount}, ScriptBlox ${result.sbCount})*`;
 
           await discordApi(`/webhooks/${appId}/${data.token}/messages/@original`, "PATCH", {
             content: msg
