@@ -116,8 +116,11 @@ const discordApi = (endpoint, method = "GET", body = null) => {
 const publishSourceToDiscord = async (channelId, item) => {
   if (!channelId) return false;
 
-  const rawTitle = String(item.title || "Roblox_Source").replace(/\bscript(s)?\b/gi, "").trim();
-  const cleanTitle = (rawTitle || "Roblox_Source").slice(0, 180);
+  const rawTitle = String(item.title || "Steal_a_Brainrot_Source")
+    .replace(/\bscript(s)?\b/gi, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  const cleanTitle = (rawTitle || "Steal_a_Brainrot_Source").slice(0, 180);
   const codeText = String(item.code || "").trim();
 
   if (!codeText || codeText.length < 20) return false;
@@ -131,7 +134,7 @@ const publishSourceToDiscord = async (channelId, item) => {
   if (isObfuscatedOrLoaderOnly) return false;
 
   const isRobloxRelevant =
-    /\b(game|workspace|players|replicatedstorage|runservice|userinputservice|tweenservice|httpservice|localplayer|character|humanoid|fireemote|firetouchinterest|getgenv|roblox)\b/i.test(
+    /\b(game|workspace|players|replicatedstorage|runservice|userinputservice|tweenservice|httpservice|localplayer|character|humanoid|fireemote|firetouchinterest|getgenv|roblox|brainrot)\b/i.test(
       codeText
     ) ||
     String(item.origin || "").toLowerCase().includes("scriptblox") ||
@@ -141,9 +144,10 @@ const publishSourceToDiscord = async (channelId, item) => {
 
   const safeFileName =
     cleanTitle
+      .replace(/\bscript(s)?\b/gi, "")
       .replace(/[^a-zA-Z0-9_-]+/g, "_")
       .replace(/^_+|_+$/g, "")
-      .slice(0, 40) || "roblox_source";
+      .slice(0, 40) || "steal_a_brainrot_source";
 
   const previewSnippet = codeText.slice(0, 1200).replace(/```/g, "'''");
 
@@ -151,7 +155,6 @@ const publishSourceToDiscord = async (channelId, item) => {
     title: `🧩 ${cleanTitle}`,
     description: `\`\`\`lua\n${previewSnippet}\n\`\`\``,
     color: 2469099,
-    footer: { text: "Roblox Source" },
     timestamp: new Date().toISOString()
   };
 
@@ -193,29 +196,37 @@ const publishSourceToDiscord = async (channelId, item) => {
 
 const fetchFromScriptBlox = async () => {
   const results = [];
-  try {
-    const data = await httpsRequest("https://scriptblox.com/api/script/fetch?page=1&mode=free");
-    const scripts =
-      data && data.result && Array.isArray(data.result.scripts) ? data.result.scripts : [];
+  const endpoints = [
+    "https://scriptblox.com/api/script/search?q=steal%20a%20brainrot&mode=free&page=1",
+    "https://scriptblox.com/api/script/fetch?page=1&mode=free"
+  ];
 
-    for (const sc of scripts) {
-      const uniqueId = `sb_${sc._id || sc.slug}`;
-      if (STATE.postedIds.includes(uniqueId)) continue;
-      if (sc.isPatched) continue;
+  for (const url of endpoints) {
+    try {
+      const data = await httpsRequest(url);
+      const scripts =
+        data && data.result && Array.isArray(data.result.scripts) ? data.result.scripts : [];
 
-      const scriptCode = String(sc.script || "").trim();
-      if (!scriptCode) continue;
+      for (const sc of scripts) {
+        const uniqueId = `sb_${sc._id || sc.slug}`;
+        if (STATE.postedIds.includes(uniqueId)) continue;
+        if (sc.isPatched) continue;
 
-      results.push({
-        uniqueId,
-        title: sc.title || "Roblox Source",
-        game: sc.game && sc.game.name ? sc.game.name : "Roblox",
-        origin: "ScriptBlox",
-        code: scriptCode
-      });
+        const scriptCode = String(sc.script || "").trim();
+        if (!scriptCode) continue;
+
+        const rawName = String(sc.title || "Steal a Brainrot Source").replace(/\bscript(s)?\b/gi, "").trim();
+        results.push({
+          uniqueId,
+          title: rawName || "Steal a Brainrot Source",
+          game: "Roblox",
+          origin: "ScriptBlox",
+          code: scriptCode
+        });
+      }
+    } catch (err) {
+      console.error("ScriptBlox xətası:", err.message);
     }
-  } catch (err) {
-    console.error("ScriptBlox xətası:", err.message);
   }
   return results;
 };
@@ -223,9 +234,9 @@ const fetchFromScriptBlox = async () => {
 const fetchFromGitHub = async () => {
   const results = [];
   const queries = [
-    "roblox lua language:Lua",
-    "roblox gui aimbot esp lua",
-    "roblox game.Players lua"
+    "steal a brainrot roblox lua",
+    "brainrot roblox lua language:Lua",
+    "roblox lua language:Lua"
   ];
 
   for (const qText of queries) {
@@ -261,9 +272,15 @@ const fetchFromGitHub = async () => {
           if (luaFile) {
             const rawCode = await httpsRequest(luaFile.download_url);
             if (typeof rawCode === "string" && rawCode.trim().length > 40) {
+              const cleanRepo = String(repo.name || "Steal a Brainrot")
+                .replace(/\bscript(s)?\b/gi, "")
+                .trim();
+              const cleanFile = String(luaFile.name || "source.lua")
+                .replace(/\bscript(s)?\b/gi, "")
+                .trim();
               results.push({
                 uniqueId,
-                title: `${repo.name} (${luaFile.name})`,
+                title: `${cleanRepo} (${cleanFile})`,
                 game: "Roblox",
                 origin: `GitHub • ${repo.full_name}`,
                 code: rawCode.trim()
