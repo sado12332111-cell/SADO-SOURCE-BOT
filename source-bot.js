@@ -124,10 +124,10 @@ const publishSourceToDiscord = async (channelId, item) => {
   const sourceOrigin = String(item.origin || "Auto Scraper").slice(0, 80);
   const codeText = String(item.code || "").trim();
 
-  if (!codeText || codeText.length < 25) return false;
+  if (!codeText || codeText.length < 20) return false;
 
   const isObfuscatedOrLoaderOnly =
-    codeText.length < 160 &&
+    codeText.length < 140 &&
     /loadstring\s*\(\s*game\s*:\s*HttpGet/i.test(codeText) &&
     !codeText.includes("local ") &&
     !codeText.includes("function");
@@ -155,6 +155,174 @@ const publishSourceToDiscord = async (channelId, item) => {
     footer: { text: "Auto Source System • Tam source faylı əlavə olunub" },
     timestamp: new Date().toISOString()
   };
+
+  const boundary = "----AutoSourceBoundary" + Date.now().toString(16);
+  const payloadJson = JSON.stringify({ embeds: [embedObj] });
+
+  const part1 = Buffer.from(
+    `--${boundary}\r\n` +
+      `Content-Disposition: form-data; name="payload_json"\r\n` +
+      `Content-Type: application/json\r\n\r\n` +
+      `${payloadJson}\r\n`,
+    "utf8"
+  );
+
+  const part2Header = Buffer.from(
+    `--${boundary}\r\n` +
+      `Content-Disposition: form-data; name="files[0]"; filename="${safeFileName}.lua"\r\n` +
+      `Content-Type: text/plain; charset=utf-8\r\n\r\n`,
+    "utf8"
+  );
+
+  const part2Body = Buffer.from(codeText, "utf8");
+  const endBoundary = Buffer.from(`\r\n--${boundary}--\r\n`, "utf8");
+  const fullBody = Buffer.concat([part1, part2Header, part2Body, endBoundary]);
+
+  await httpsRequest(
+    `${DISCORD_API_BASE}/channels/${channelId}/messages`,
+    "POST",
+    {
+      Authorization: `Bot ${DISCORD_BOT_TOKEN}`,
+      "Content-Type": `multipart/form-data; boundary=${boundary}`
+    },
+    fullBody,
+    true
+  );
+
+  return true;
+};
+
+// 1. Mənbə: ScriptBlox-dan yeni pulsuz və açıq source skriptləri çəkir
+const fetchFromScriptBlox = async () => {
+  const results = [];
+  try {
+    const data = await httpsRequest("https://scriptblox.com/api/script/fetch?page=1&mode=free");
+    const scripts =
+      data && data.result && Array.isArray(data.result.scripts) ? data.result.scripts : [];
+
+    for (const sc of scripts) {
+      const uniqueId = `sb_${sc._id || sc.slug}`;
+      if (STATE.postedIds.includes(uniqueId)) continue;
+      if (sc.isPatched) continue;
+
+      const scriptCode = String(sc.script || "").trim();
+      if (!scriptCode) continue;
+
+      results.push({
+        uniqueId,
+        title: sc.title || "ScriptBlox Source",
+        game: sc.game && sc.game.name ? sc.game.name : "Universal",
+        origin: "ScriptBlox Open-Source",
+        code: scriptCode
+      });
+    }
+  } catch (err) {
+    console.error("ScriptBlox xətası:", err.message);
+  }
+  return results;
+};
+
+// 2. Mənbə: GitHub-dan təzə paylaşılan Roblox Lua source fayllarını tapır
+const fetchFromGitHub = async () => {
+  const results = [];
+  const queries = [
+    "roblox lua script language:Lua",
+    "roblox executor script lua",
+    "aimbot esp lua roblox"
+  ];
+
+  for (const qText of queries) {
+    if (results.length >= 6) break;
+    try {
+      const q = encodeURIComponent(qText);
+      const data = await httpsRequest(
+        `https://api.github.com/search/repositories?q=${q}&sort=updated&order=desc&per_page=5`
+      );
+      const repos = data && Array.isArray(data.items) ? data.items : [];
+
+      for (const repo of repos) {
+        if (results.length >= 6) break;
+        const uniqueId = `gh_${repo.id}_${repo.pushed_at}`;
+        if (STATE.postedIds.includes(uniqueId)) continue;
+
+        try {
+          const contents = await httpsRequest(
+            `https://api.github.com/repos/${repo.full_name}/contents`
+          );
+          if (!Array.isArray(contents)) continue;
+
+          const luaFile = contents.find(
+            (f) =>
+              f &&
+              f.type === "file" &&
+              (f.name.endsWith(".lua") || f.name.endsWith(".luau")) &&
+              f.size > 50 &&
+              f.size < 180000 &&
+              f.download_url
+          );
+
+          if (luaFile) {
+            const rawCode = await httpsRequest(luaFile.download_url);
+            if (typeof rawCode === "string" && rawCode.trim().length > 40) {
+              results.push({
+                uniqueId,
+                title: `${repo.name} (${luaFile.name})`,
+                game: "Roblox Lua Source",
+                origin: `GitHub • ${repo.full_name}`,
+                code: rawCode.trim()
+              });
+            }
+          }
+        } catch (_repoErr) {}
+      }
+    } catch (err) {
+      console.error("GitHub xətası:", err.message);
+    }
+  }
+  return results;
+};
+
+// Avtomatik axtarış və paylaşım dövrü
+const runAutoScrapeCycle = async (maxPerRun = 3) => {
+  if (!STATE.targetChannelId) {
+    return {
+      postedCount: 0,
+      sbCount: 0,
+      ghCount: 0,
+      reason: "Hədəf kanal təyin edilməyib (/kanal-sec)"
+    };
+  }
+
+  const sbItems = await fetchFromScriptBlox();
+  const ghItems = await fetchFromGitHub();
+  const allCandidates = [...ghItems, ...sbItems];
+
+  let postedCount = 0;
+
+  for (const item of allCandidates) {
+    if (postedCount >= maxPerRun) break;
+    if (STATE.postedIds.includes(item.uniqueId)) continue;
+
+    try {
+      const ok = await publishSourceToDiscord(STATE.targetChannelId, item);
+      STATE.postedIds.push(item.uniqueId);
+      saveState();
+
+      if (ok) {
+        postedCount++;
+        await new Promise((r) => setTimeout(r, 2500));
+      }
+    } catch (err) {
+      console.error("Paylaşım xətası:", err.message);
+    }
+  }
+
+  return {
+    postedCount,
+    sbCount: sbItems.length,
+    ghCount: ghItems.length
+  };
+};
 
   const boundary = "----AutoSourceBoundary" + Date.now().toString(16);
   const payloadJson = JSON.stringify({ embeds: [embedObj] });
@@ -534,7 +702,7 @@ const connectDiscordGateway = () => {
           const result = await runAutoScrapeCycle(3);
           const msg = result.reason
             ? `⚠️ ${result.reason}`
-            : `✅ Axtarış bitdi! **${result.postedCount}** yeni open-source skript <#${STATE.targetChannelId}> kanalına atıldı.`;
+            : `✅ Axtarış bitdi! **${result.postedCount}** yeni open-source skript <#${STATE.targetChannelId}> kanalına atıldı. *(Tapılan: GitHub ${result.ghCount}, ScriptBlox ${result.sbCount})*`;
 
           await discordApi(`/webhooks/${appId}/${data.token}/messages/@original`, "PATCH", {
             content: msg
