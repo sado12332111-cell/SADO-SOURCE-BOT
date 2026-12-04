@@ -51,7 +51,7 @@ const httpsRequest = (urlStr, method = "GET", headers = {}, bodyPayload = null, 
   return new Promise((resolve, reject) => {
     const parsed = new URL(urlStr);
     const reqHeaders = {
-      "User-Agent": "AutoSourceBot/1.0 (Discord Bot)",
+      "User-Agent": "AutoSourceBot/2.0 (Discord Bot)",
       ...headers
     };
 
@@ -113,47 +113,63 @@ const discordApi = (endpoint, method = "GET", body = null) => {
   );
 };
 
+const extractTitleFromMessage = (rawContent, fallbackName) => {
+  const clean = String(rawContent || "")
+    .replace(/```[\s\S]*?```/g, "")
+    .replace(/https?:\/\/\S+/gi, "")
+    .replace(/<@!?&\d+>/g, "")
+    .trim();
+
+  const firstLine = clean
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .find((l) => l.length > 0 && l.length <= 120);
+
+  if (firstLine) {
+    return firstLine.replace(/[*_`~#]+/g, "").trim().slice(0, 100);
+  }
+  return String(fallbackName || "source").replace(/\.[^/.]+$/, "").slice(0, 100);
+};
+
+const buildChannelStyledContent = (item) => {
+  const title = String(item.title || "source").trim();
+  const codeText = String(item.code || "").trim();
+  const styleMode = item.styleMode || "file_with_note";
+
+  if (styleMode === "inline_block" && codeText.length <= 1750) {
+    return `**${title}**\n\`\`\`lua\n${codeText}\n\`\`\``;
+  }
+  if (styleMode === "file_only") {
+    return "";
+  }
+  return `**${title}**`;
+};
+
 const publishSourceToDiscord = async (channelId, item) => {
   if (!channelId) return false;
 
-  const rawTitle = String(item.title || "Steal_a_Brainrot")
-    .replace(/\bscript(s)?\b/gi, "")
-    .replace(/\s+/g, " ")
-    .trim();
-  const cleanTitle = (rawTitle || "Steal_a_Brainrot").slice(0, 180);
   const codeText = String(item.code || "").trim();
+  if (!codeText || codeText.length < 15) return false;
 
-  if (!codeText || codeText.length < 25) return false;
-
-  const isObfuscatedOrLoaderOnly =
-    codeText.length < 140 &&
-    /loadstring\s*\(\s*game\s*:\s*HttpGet/i.test(codeText) &&
-    !codeText.includes("local ") &&
-    !codeText.includes("function");
-
-  if (isObfuscatedOrLoaderOnly) return false;
-
-  const combinedText = `${cleanTitle} ${String(item.origin || "")} ${codeText}`;
-  const isStrictStealABrainrot =
-    /\b(steal\s*a\s*brainrot|brainrot|stealabrainrot|base\s*lock|lock\s*base|auto\s*steal)\b/i.test(
-      combinedText
-    ) ||
-    (String(item.origin || "").toLowerCase().includes("channel") &&
-      /\b(game|workspace|players|replicatedstorage|localplayer|fireemote|firetouchinterest|getgenv)\b/i.test(
-        codeText
-      ));
-
-  if (!isStrictStealABrainrot) return false;
-
+  const title = String(item.title || "source").trim().slice(0, 120);
   const safeFileName =
-    cleanTitle
-      .replace(/\bscript(s)?\b/gi, "")
+    title
       .replace(/[^a-zA-Z0-9_-]+/g, "_")
       .replace(/^_+|_+$/g, "")
-      .slice(0, 40) || "steal_a_brainrot";
+      .slice(0, 48) || "source";
+
+  const contentText = buildChannelStyledContent(item);
+  const attachAsFile = !(item.styleMode === "inline_block" && codeText.length <= 1750);
+
+  if (!attachAsFile) {
+    await discordApi(`/channels/${channelId}/messages`, "POST", {
+      content: contentText.slice(0, 2000)
+    });
+    return true;
+  }
 
   const boundary = "----AutoSourceBoundary" + Date.now().toString(16);
-  const payloadJson = JSON.stringify({ content: "" });
+  const payloadJson = JSON.stringify({ content: contentText.slice(0, 2000) });
 
   const part1 = Buffer.from(
     `--${boundary}\r\n` +
@@ -191,9 +207,8 @@ const publishSourceToDiscord = async (channelId, item) => {
 const fetchFromScriptBlox = async () => {
   const results = [];
   const endpoints = [
-    "https://scriptblox.com/api/script/search?q=steal%20a%20brainrot&mode=free&page=1",
-    "https://scriptblox.com/api/script/search?q=steal%20a%20brainrot&page=1",
-    "https://scriptblox.com/api/script/search?q=brainrot&mode=free&page=1"
+    "https://scriptblox.com/api/script/fetch?page=1&max=12",
+    "https://scriptblox.com/api/script/search?q=lua&mode=free&page=1"
   ];
 
   for (const url of endpoints) {
@@ -207,19 +222,14 @@ const fetchFromScriptBlox = async () => {
         if (STATE.postedIds.includes(uniqueId)) continue;
         if (sc.isPatched) continue;
 
-        const gameName = String((sc.game && sc.game.name) || "");
-        const titleStr = String(sc.title || "");
         const scriptCode = String(sc.script || "").trim();
-        if (!scriptCode) continue;
+        if (!scriptCode || scriptCode.length < 30) continue;
 
-        if (!/brainrot|steal/i.test(`${titleStr} ${gameName} ${scriptCode}`)) continue;
-
-        const rawName = titleStr.replace(/\bscript(s)?\b/gi, "").trim();
+        const titleStr = String(sc.title || "source").trim();
         results.push({
           uniqueId,
-          title: rawName || "Steal a Brainrot",
-          game: "Roblox",
-          origin: "ScriptBlox",
+          title: titleStr,
+          styleMode: "file_with_note",
           code: scriptCode
         });
       }
@@ -233,10 +243,8 @@ const fetchFromScriptBlox = async () => {
 const fetchFromGitHub = async () => {
   const results = [];
   const queries = [
-    '"steal a brainrot" lua',
-    '"steal a brainrot" roblox',
-    'stealabrainrot lua',
-    'brainrot auto steal lua'
+    "roblox lua script extension:lua",
+    "luau script roblox extension:luau"
   ];
 
   for (const qText of queries) {
@@ -250,9 +258,6 @@ const fetchFromGitHub = async () => {
 
       for (const repo of repos) {
         if (results.length >= 6) break;
-        const repoMetaText = `${repo.name || ""} ${repo.description || ""} ${repo.full_name || ""}`;
-        if (!/brainrot|steal/i.test(repoMetaText)) continue;
-
         const uniqueId = `gh_${repo.id}_${repo.pushed_at}`;
         if (STATE.postedIds.includes(uniqueId)) continue;
 
@@ -267,25 +272,20 @@ const fetchFromGitHub = async () => {
               f &&
               f.type === "file" &&
               (f.name.endsWith(".lua") || f.name.endsWith(".luau")) &&
-              f.size > 50 &&
-              f.size < 180000 &&
+              f.size > 40 &&
+              f.size < 200000 &&
               f.download_url
           );
 
           if (luaFile) {
             const rawCode = await httpsRequest(luaFile.download_url);
-            if (typeof rawCode === "string" && rawCode.trim().length > 40) {
-              const cleanRepo = String(repo.name || "Steal a Brainrot")
-                .replace(/\bscript(s)?\b/gi, "")
-                .trim();
-              const cleanFile = String(luaFile.name || "source.lua")
-                .replace(/\bscript(s)?\b/gi, "")
-                .trim();
+            if (typeof rawCode === "string" && rawCode.trim().length > 30) {
+              const cleanRepo = String(repo.name || "source").trim();
+              const cleanFile = String(luaFile.name || "script.lua").trim();
               results.push({
                 uniqueId,
-                title: `${cleanRepo} (${cleanFile})`,
-                game: "Roblox",
-                origin: `GitHub • ${repo.full_name}`,
+                title: `${cleanRepo} - ${cleanFile}`,
+                styleMode: "file_with_note",
                 code: rawCode.trim()
               });
             }
@@ -365,12 +365,12 @@ const registerSlashCommands = async (appId) => {
       },
       {
         name: "menbe-elave-et",
-        description: "Başqa kanala atılan təzə Lua sourceləri avtomatik sənin kanalına kopyalasın",
+        description: "Başqa sunucuda/kanalda nə atılırsa, həmin tərzdə sənin kanalına atsın",
         type: 1,
         options: [
           {
             name: "kanal_id",
-            description: "İzlənəcək source kanalının ID-si",
+            description: "İzlənəcək mənbə kanalının ID-si",
             type: 3,
             required: true
           }
@@ -464,11 +464,13 @@ const connectDiscordGateway = () => {
         const msgId = `dc_${data.id}`;
         if (STATE.postedIds.includes(msgId)) return;
 
+        const rawContent = String(data.content || "").trim();
         let extractedCode = "";
-        let extractedTitle = "Discord Source Leak / Share";
+        let extractedTitle = extractTitleFromMessage(rawContent, "source");
+        let styleMode = "file_with_note";
 
         const attachments = Array.isArray(data.attachments) ? data.attachments : [];
-        const luaAtt = attachments.find(
+        const scriptAtt = attachments.find(
           (a) =>
             a &&
             a.url &&
@@ -477,21 +479,23 @@ const connectDiscordGateway = () => {
               String(a.filename || "").endsWith(".luau"))
         );
 
-        if (luaAtt) {
+        if (scriptAtt) {
           try {
-            const fileContent = await httpsRequest(luaAtt.url);
-            if (typeof fileContent === "string" && fileContent.trim().length > 40) {
+            const fileContent = await httpsRequest(scriptAtt.url);
+            if (typeof fileContent === "string" && fileContent.trim().length > 15) {
               extractedCode = fileContent.trim();
-              extractedTitle = luaAtt.filename.replace(/\.[^/.]+$/, "");
+              extractedTitle = extractTitleFromMessage(rawContent, scriptAtt.filename);
+              styleMode = rawContent.length > 0 ? "file_with_note" : "file_only";
             }
           } catch (_e) {}
         }
 
         if (!extractedCode) {
-          const content = String(data.content || "");
-          const codeMatch = content.match(/```(?:lua|luau)?\s*([\s\S]*?)```/i);
-          if (codeMatch && codeMatch[1] && codeMatch[1].trim().length > 60) {
+          const codeMatch = rawContent.match(/```(?:lua|luau)?\s*([\s\S]*?)```/i);
+          if (codeMatch && codeMatch[1] && codeMatch[1].trim().length > 15) {
             extractedCode = codeMatch[1].trim();
+            extractedTitle = extractTitleFromMessage(rawContent, "source");
+            styleMode = "inline_block";
           }
         }
 
@@ -501,8 +505,7 @@ const connectDiscordGateway = () => {
           await publishSourceToDiscord(STATE.targetChannelId, {
             uniqueId: msgId,
             title: extractedTitle,
-            game: "Roblox",
-            origin: `Channel #${incomingChannelId.slice(-4)}`,
+            styleMode,
             code: extractedCode
           }).catch(() => {});
         }
@@ -523,7 +526,7 @@ const connectDiscordGateway = () => {
           await discordApi(`/interactions/${data.id}/${data.token}/callback`, "POST", {
             type: 4,
             data: {
-              content: `✅ **Hədəf kanal təyin edildi!** Bundan sonra Roblox sourceləri <#${chosenChannelId}> kanalına avtomatik göndəriləcək.`
+              content: `✅ **Hədəf kanal təyin edildi!** İzlədiyin kanallarda nə paylaşılırsa, <#${chosenChannelId}> kanalına avtomatik göndəriləcək.`
             }
           });
           return;
@@ -539,7 +542,7 @@ const connectDiscordGateway = () => {
           await discordApi(`/interactions/${data.id}/${data.token}/callback`, "POST", {
             type: 4,
             data: {
-              content: `👀 **Mənbə kanalı əlavə edildi:** \`${watchId}\`\nBu kanala atılan təzə Roblox Lua faylları və kod blokları avtomatik sənin kanalına kopyalanacaq!`
+              content: `👀 **Mənbə kanalı əlavə edildi:** \`${watchId}\`\nBu sunucuda/kanalda nə source paylaşılırsa, eyni formada sənin kanalına göndəriləcək.`
             }
           });
           return;
@@ -554,8 +557,8 @@ const connectDiscordGateway = () => {
             type: 4,
             data: {
               content: STATE.autoEnabled
-                ? "🟢 **Avtomatik Roblox source paylaşımı AKTİV edildi!** (Hər 10 dəqiqədən bir yoxlanacaq)"
-                : "🔴 **Avtomatik source paylaşımı DAYANDIRILDI.**"
+                ? "🟢 **Avtomatik paylaşım AKTİV edildi!** (Hər 10 dəqiqədən bir yoxlanacaq)"
+                : "🔴 **Avtomatik paylaşım DAYANDIRILDI.**"
             }
           });
           return;
@@ -569,7 +572,7 @@ const connectDiscordGateway = () => {
           const result = await runAutoScrapeCycle(3);
           const msg = result.reason
             ? `⚠️ ${result.reason}`
-            : `✅ Axtarış bitdi! **${result.postedCount}** yeni Roblox source <#${STATE.targetChannelId}> kanalına atıldı. *(Tapılan: GitHub ${result.ghCount}, ScriptBlox ${result.sbCount})*`;
+            : `✅ Axtarış bitdi! **${result.postedCount}** yeni source <#${STATE.targetChannelId}> kanalına atıldı. *(GitHub: ${result.ghCount}, ScriptBlox: ${result.sbCount})*`;
 
           await discordApi(`/webhooks/${appId}/${data.token}/messages/@original`, "PATCH", {
             content: msg
