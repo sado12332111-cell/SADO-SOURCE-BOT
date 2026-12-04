@@ -11,7 +11,6 @@ const DEFAULT_TARGET_CHANNEL_ID = String(process.env.TARGET_CHANNEL_ID || "").tr
 const DISCORD_API_BASE = "https://discord.com/api/v10";
 const DISCORD_GATEWAY_URL = "wss://gateway.discord.gg/?v=10&encoding=json";
 
-// Yaddaş faylı (təkrar skriptləri atmamaq və kanal ayarlarını saxlamaq üçün)
 const DATA_DIR = path.join(__dirname, "data");
 const STATE_FILE = path.join(DATA_DIR, "source_bot_state.json");
 
@@ -48,7 +47,6 @@ const saveState = () => {
   } catch (_e) {}
 };
 
-// Ümumi HTTPS sorğu funksiyası
 const httpsRequest = (urlStr, method = "GET", headers = {}, bodyPayload = null, isRawBuffer = false) => {
   return new Promise((resolve, reject) => {
     const parsed = new URL(urlStr);
@@ -115,7 +113,6 @@ const discordApi = (endpoint, method = "GET", body = null) => {
   );
 };
 
-// Discord kanalına .lua faylı və Embed göndərən funksiya
 const publishSourceToDiscord = async (channelId, item) => {
   if (!channelId) return false;
 
@@ -192,7 +189,6 @@ const publishSourceToDiscord = async (channelId, item) => {
   return true;
 };
 
-// 1. Mənbə: ScriptBlox-dan yeni pulsuz və açıq source skriptləri çəkir
 const fetchFromScriptBlox = async () => {
   const results = [];
   try {
@@ -222,7 +218,6 @@ const fetchFromScriptBlox = async () => {
   return results;
 };
 
-// 2. Mənbə: GitHub-dan təzə paylaşılan Roblox Lua source fayllarını tapır
 const fetchFromGitHub = async () => {
   const results = [];
   const queries = [
@@ -282,7 +277,6 @@ const fetchFromGitHub = async () => {
   return results;
 };
 
-// Avtomatik axtarış və paylaşım dövrü
 const runAutoScrapeCycle = async (maxPerRun = 3) => {
   if (!STATE.targetChannelId) {
     return {
@@ -322,155 +316,6 @@ const runAutoScrapeCycle = async (maxPerRun = 3) => {
     sbCount: sbItems.length,
     ghCount: ghItems.length
   };
-};
-
-  const boundary = "----AutoSourceBoundary" + Date.now().toString(16);
-  const payloadJson = JSON.stringify({ embeds: [embedObj] });
-
-  const part1 = Buffer.from(
-    `--${boundary}\r\n` +
-      `Content-Disposition: form-data; name="payload_json"\r\n` +
-      `Content-Type: application/json\r\n\r\n` +
-      `${payloadJson}\r\n`,
-    "utf8"
-  );
-
-  const part2Header = Buffer.from(
-    `--${boundary}\r\n` +
-      `Content-Disposition: form-data; name="files[0]"; filename="${safeFileName}.lua"\r\n` +
-      `Content-Type: text/plain; charset=utf-8\r\n\r\n`,
-    "utf8"
-  );
-
-  const part2Body = Buffer.from(codeText, "utf8");
-  const endBoundary = Buffer.from(`\r\n--${boundary}--\r\n`, "utf8");
-  const fullBody = Buffer.concat([part1, part2Header, part2Body, endBoundary]);
-
-  await httpsRequest(
-    `${DISCORD_API_BASE}/channels/${channelId}/messages`,
-    "POST",
-    {
-      Authorization: `Bot ${DISCORD_BOT_TOKEN}`,
-      "Content-Type": `multipart/form-data; boundary=${boundary}`
-    },
-    fullBody,
-    true
-  );
-
-  return true;
-};
-
-// 1. Mənbə: ScriptBlox-dan yeni pulsuz və açıq source skriptləri çəkir
-const fetchFromScriptBlox = async () => {
-  const results = [];
-  try {
-    const data = await httpsRequest("https://scriptblox.com/api/script/fetch?page=1&mode=free");
-    const scripts =
-      data && data.result && Array.isArray(data.result.scripts) ? data.result.scripts : [];
-
-    for (const sc of scripts) {
-      const uniqueId = `sb_${sc._id || sc.slug}`;
-      if (STATE.postedIds.includes(uniqueId)) continue;
-      if (sc.isPatched) continue;
-
-      const scriptCode = String(sc.script || "").trim();
-      if (!scriptCode) continue;
-
-      results.push({
-        uniqueId,
-        title: sc.title || "ScriptBlox Source",
-        game: sc.game && sc.game.name ? sc.game.name : "Universal",
-        origin: "ScriptBlox Open-Source",
-        code: scriptCode
-      });
-    }
-  } catch (err) {
-    console.error("ScriptBlox xətası:", err.message);
-  }
-  return results;
-};
-
-// 2. Mənbə: GitHub-dan təzə paylaşılan Roblox Lua source fayllarını tapır
-const fetchFromGitHub = async () => {
-  const results = [];
-  try {
-    const q = encodeURIComponent("roblox script local Players game:GetService language:Lua");
-    const data = await httpsRequest(
-      `https://api.github.com/search/repositories?q=${q}&sort=updated&order=desc&per_page=6`
-    );
-    const repos = data && Array.isArray(data.items) ? data.items : [];
-
-    for (const repo of repos) {
-      const uniqueId = `gh_${repo.id}_${repo.pushed_at}`;
-      if (STATE.postedIds.includes(uniqueId)) continue;
-
-      try {
-        const contents = await httpsRequest(
-          `https://api.github.com/repos/${repo.full_name}/contents`
-        );
-        if (!Array.isArray(contents)) continue;
-
-        const luaFile = contents.find(
-          (f) =>
-            f &&
-            f.type === "file" &&
-            (f.name.endsWith(".lua") || f.name.endsWith(".luau")) &&
-            f.size > 120 &&
-            f.size < 180000 &&
-            f.download_url
-        );
-
-        if (luaFile) {
-          const rawCode = await httpsRequest(luaFile.download_url);
-          if (typeof rawCode === "string" && rawCode.trim().length > 100) {
-            results.push({
-              uniqueId,
-              title: `${repo.name} (${luaFile.name})`,
-              game: "Roblox Lua Source",
-              origin: `GitHub • ${repo.full_name}`,
-              code: rawCode.trim()
-            });
-          }
-        }
-      } catch (_repoErr) {}
-    }
-  } catch (err) {
-    console.error("GitHub xətası:", err.message);
-  }
-  return results;
-};
-
-// Avtomatik axtarış və paylaşım dövrü
-const runAutoScrapeCycle = async (maxPerRun = 3) => {
-  if (!STATE.targetChannelId) {
-    return { postedCount: 0, reason: "Hədəf kanal təyin edilməyib (/kanal-sec)" };
-  }
-
-  const sbItems = await fetchFromScriptBlox();
-  const ghItems = await fetchFromGitHub();
-  const allCandidates = [...sbItems, ...ghItems];
-
-  let postedCount = 0;
-
-  for (const item of allCandidates) {
-    if (postedCount >= maxPerRun) break;
-    if (STATE.postedIds.includes(item.uniqueId)) continue;
-
-    try {
-      const ok = await publishSourceToDiscord(STATE.targetChannelId, item);
-      STATE.postedIds.push(item.uniqueId);
-      saveState();
-
-      if (ok) {
-        postedCount++;
-        await new Promise((r) => setTimeout(r, 2500));
-      }
-    } catch (err) {
-      console.error("Paylaşım xətası:", err.message);
-    }
-  }
-
-  return { postedCount };
 };
 
 const BOT_STATE = {
