@@ -116,11 +116,11 @@ const discordApi = (endpoint, method = "GET", body = null) => {
 const publishSourceToDiscord = async (channelId, item) => {
   if (!channelId) return false;
 
-  const rawTitle = String(item.title || "Steal_a_Brainrot_Source")
+  const rawTitle = String(item.title || "Steal_a_Brainrot")
     .replace(/\bscript(s)?\b/gi, "")
     .replace(/\s+/g, " ")
     .trim();
-  const cleanTitle = (rawTitle || "Steal_a_Brainrot_Source").slice(0, 180);
+  const cleanTitle = (rawTitle || "Steal_a_Brainrot").slice(0, 180);
   const codeText = String(item.code || "").trim();
 
   if (!codeText || codeText.length < 20) return false;
@@ -147,19 +147,10 @@ const publishSourceToDiscord = async (channelId, item) => {
       .replace(/\bscript(s)?\b/gi, "")
       .replace(/[^a-zA-Z0-9_-]+/g, "_")
       .replace(/^_+|_+$/g, "")
-      .slice(0, 40) || "steal_a_brainrot_source";
-
-  const previewSnippet = codeText.slice(0, 1200).replace(/```/g, "'''");
-
-  const embedObj = {
-    title: `🧩 ${cleanTitle}`,
-    description: `\`\`\`lua\n${previewSnippet}\n\`\`\``,
-    color: 2469099,
-    timestamp: new Date().toISOString()
-  };
+      .slice(0, 40) || "steal_a_brainrot";
 
   const boundary = "----AutoSourceBoundary" + Date.now().toString(16);
-  const payloadJson = JSON.stringify({ embeds: [embedObj] });
+  const payloadJson = JSON.stringify({ content: "" });
 
   const part1 = Buffer.from(
     `--${boundary}\r\n` +
@@ -198,7 +189,7 @@ const fetchFromScriptBlox = async () => {
   const results = [];
   const endpoints = [
     "https://scriptblox.com/api/script/search?q=steal%20a%20brainrot&mode=free&page=1",
-    "https://scriptblox.com/api/script/fetch?page=1&mode=free"
+    "https://scriptblox.com/api/script/search?q=steal%20a%20brainrot&page=1"
   ];
 
   for (const url of endpoints) {
@@ -215,10 +206,12 @@ const fetchFromScriptBlox = async () => {
         const scriptCode = String(sc.script || "").trim();
         if (!scriptCode) continue;
 
-        const rawName = String(sc.title || "Steal a Brainrot Source").replace(/\bscript(s)?\b/gi, "").trim();
+        const rawName = String(sc.title || "Steal a Brainrot")
+          .replace(/\bscript(s)?\b/gi, "")
+          .trim();
         results.push({
           uniqueId,
-          title: rawName || "Steal a Brainrot Source",
+          title: rawName || "Steal a Brainrot",
           game: "Roblox",
           origin: "ScriptBlox",
           code: scriptCode
@@ -234,9 +227,9 @@ const fetchFromScriptBlox = async () => {
 const fetchFromGitHub = async () => {
   const results = [];
   const queries = [
-    "steal a brainrot roblox lua",
-    "brainrot roblox lua language:Lua",
-    "roblox lua language:Lua"
+    "steal a brainrot lua",
+    "steal a brainrot roblox language:Lua",
+    "brainrot lua language:Lua"
   ];
 
   for (const qText of queries) {
