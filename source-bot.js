@@ -182,8 +182,7 @@ const downloadBinaryBuffer = (targetUrl, redirectDepth = 0) => {
         port: parsed.port || (parsed.protocol === "http:" ? 80 : 443),
         path: `${parsed.pathname}${parsed.search}`,
         headers: {
-          "User-Agent": "Mozilla/5.0 (compatible; AutoSourceBot/2.0)",
-          "Authorization": `Bot ${DISCORD_BOT_TOKEN}`
+          "User-Agent": "Mozilla/5.0 (compatible; AutoSourceBot/2.0)"
         }
       },
       (res) => {
@@ -212,6 +211,7 @@ const parseSourceFromDiscordMessage = async (msg, allowAnyFile = false) => {
 
   const rawContent = String(msg.content || "").trim();
   const attachments = Array.isArray(msg.attachments) ? msg.attachments : [];
+  const embeds = Array.isArray(msg.embeds) ? msg.embeds : [];
   const downloadedFiles = [];
 
   for (const att of attachments) {
@@ -256,7 +256,7 @@ const parseSourceFromDiscordMessage = async (msg, allowAnyFile = false) => {
     }
   }
 
-  if (downloadedFiles.length === 0 && !extractedCode) return null;
+  if (downloadedFiles.length === 0 && !extractedCode && embeds.length === 0) return null;
 
   return {
     uniqueId: `dc_${msg.id}`,
@@ -264,7 +264,8 @@ const parseSourceFromDiscordMessage = async (msg, allowAnyFile = false) => {
     note: rawContent,
     styleMode,
     code: extractedCode,
-    files: downloadedFiles
+    files: downloadedFiles,
+    embeds: embeds.slice(0, 5)
   };
 };
 
@@ -272,6 +273,7 @@ const publishSourceToDiscord = async (channelId, item) => {
   if (!channelId) return false;
 
   const files = Array.isArray(item.files) ? item.files : [];
+  const embeds = Array.isArray(item.embeds) ? item.embeds : [];
   const codeText = String(item.code || "").trim();
   const title = String(item.title || "source").trim().slice(0, 120);
 
@@ -286,7 +288,9 @@ const publishSourceToDiscord = async (channelId, item) => {
 
   if (files.length > 0) {
     const boundary = "----AutoSourceBoundary" + Date.now().toString(16);
-    const payloadJson = JSON.stringify({ content: contentText.slice(0, 2000) });
+    const payloadObj = { content: contentText.slice(0, 2000) };
+    if (embeds.length > 0) payloadObj.embeds = embeds;
+    const payloadJson = JSON.stringify(payloadObj);
     const parts = [
       Buffer.from(
         `--${boundary}\r\n` +
@@ -327,7 +331,7 @@ const publishSourceToDiscord = async (channelId, item) => {
     return true;
   }
 
-  if (!codeText && !contentText) return false;
+  if (!codeText && !contentText && embeds.length === 0) return false;
 
   if (codeText.length > 1750) {
     const safeFileName =
@@ -362,9 +366,11 @@ const publishSourceToDiscord = async (channelId, item) => {
     return true;
   }
 
-  await discordApi(`/channels/${channelId}/messages`, "POST", {
-    content: contentText.slice(0, 2000)
-  });
+  const msgBody = {};
+  if (contentText) msgBody.content = contentText.slice(0, 2000);
+  if (embeds.length > 0) msgBody.embeds = embeds;
+
+  await discordApi(`/channels/${channelId}/messages`, "POST", msgBody);
   return true;
 };
 
@@ -622,8 +628,8 @@ const connectDiscordGateway = () => {
       if (eventType === "MESSAGE_CREATE") {
         if (!STATE.targetChannelId) return;
         if (data.author && BOT_STATE.userId && String(data.author.id) === BOT_STATE.userId) return;
-        const incomingChannelId = String(data.channel_id || "");
-        const incomingGuildId = String(data.guild_id || "");
+        const incomingChannelId = String(data.channel_id || "").trim();
+        const incomingGuildId = String(data.guild_id || "").trim();
         const incomingChannelName = String(
           (data.channel && data.channel.name) || data.channel_name || ""
         );
@@ -647,20 +653,21 @@ const connectDiscordGateway = () => {
         if (STATE.postedIds.includes(msgId)) return;
 
         let fullMsg = data;
-        if (
-          (!Array.isArray(data.attachments) || data.attachments.length === 0) &&
-          !String(data.content || "").trim() &&
-          data.id
-        ) {
+        if (data.id) {
           try {
             const fetched = await discordApi(`/channels/${incomingChannelId}/messages/${data.id}`, "GET");
             if (fetched && fetched.id) fullMsg = fetched;
-          } catch (_fetchErr) {}
+          } catch (fetchErr) {
+            console.error("Mesaj oxuma xətası:", incomingChannelId, fetchErr.message);
+          }
         }
 
         const parsedItem = await parseSourceFromDiscordMessage(fullMsg, isWatchedChannel);
         if (parsedItem) {
-          const ok = await publishSourceToDiscord(STATE.targetChannelId, parsedItem).catch(() => false);
+          const ok = await publishSourceToDiscord(STATE.targetChannelId, parsedItem).catch((pubErr) => {
+            console.error("Göndərmə xətası:", pubErr.message);
+            return false;
+          });
           if (ok) {
             STATE.postedIds.push(msgId);
             saveState();
