@@ -75,6 +75,25 @@ const httpsRequest = (urlStr, method = "GET", headers = {}, bodyPayload = null, 
         headers: reqHeaders
       },
       (res) => {
+        if (isRawBuffer) {
+          const chunks = [];
+          res.on("data", (c) => chunks.push(c));
+          res.on("end", () => {
+            const buf = Buffer.concat(chunks);
+            if (res.statusCode >= 200 && res.statusCode < 300) {
+              let data = buf;
+              try {
+                const txt = buf.toString("utf8");
+                data = txt ? JSON.parse(txt) : null;
+              } catch (_e) {}
+              resolve(data);
+            } else {
+              reject(new Error(`HTTP ${res.statusCode}: ${buf.toString("utf8").slice(0, 120)}`));
+            }
+          });
+          return;
+        }
+
         let raw = "";
         res.on("data", (c) => (raw += c));
         res.on("end", () => {
@@ -100,127 +119,306 @@ const httpsRequest = (urlStr, method = "GET", headers = {}, bodyPayload = null, 
     );
 
     req.on("error", reject);
-    req.setTimeout(15000, () => req.destroy(new Error("Sorğu vaxtı bitdi")));
+    req.setTimeout(20000, () => req.destroy(new Error("Sorğu vaxtı bitdi")));
     if (bodyPayload) req.write(bodyPayload);
     req.end();
   });
 };
 
-const discordApi = (endpoint, method = "GET", body = null) => {
-  return httpsRequest(
-    `${DISCORD_API_BASE}${endpoint}`,
-    method,
-    { Authorization: `Bot ${DISCORD_BOT_TOKEN}` },
-    body
-  );
-};
-
-const SOURCE_CHANNEL_KEYWORDS = [
-  "free-source",
-  "freesource",
-  "free source",
-  "leak-source",
-  "leaksource",
-  "leak source",
-  "leaks",
-  "leak",
-  "source",
-  "sources",
-  "open-source",
-  "opensource"
-];
-
-const isSourceRelatedChannelName = (channelName) => {
-  const normalized = String(channelName || "")
-    .toLowerCase()
-    .replace(/[_-]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-
-  if (!normalized) return false;
-
-  return SOURCE_CHANNEL_KEYWORDS.some((kw) => {
-    const cleanKw = kw.replace(/[_-]+/g, " ").trim();
-    return normalized.includes(cleanKw);
+const downloadBinaryBuffer = (targetUrl, redirectDepth = 0) => {
+  return new Promise((resolve, reject) => {
+    if (redirectDepth > 4) {
+      reject(new Error("Çox sayda yönləndirmə"));
+      return;
+    }
+    let parsed;
+    try {
+      parsed = new URL(targetUrl);
+    } catch (_e) {
+      reject(new Error("Yanlış fayl linki"));
+      return;
+    }
+    const clientMod = parsed.protocol === "http:" ? http : https;
+    const req = clientMod.get(
+      {
+        hostname: parsed.hostname,
+        port: parsed.port || (parsed.protocol === "http:" ? 80 : 443),
+        path: `${parsed.pathname}${parsed.search}`,
+        headers: {
+          "User-Agent": "AutoSourceBot/2.0"
+        }
+      },
+      (res) => {
+        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers && res.headers.location) {
+          const nextUrl = new URL(res.headers.location, parsed).toString();
+          resolve(downloadBinaryBuffer(nextUrl, redirectDepth + 1));
+          return;
+        }
+        const chunks = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", () => {
+          if (res.statusCode >= 200 && res.statusCode < 300) {
+            resolve(Buffer.concat(chunks));
+          } else {
+            reject(new Error(`Fayl yüklənmədi (${res.statusCode})`));
+          }
+        });
+      }
+    );
+    req.on("error", reject);
+    req.setTimeout(20000, () => req.destroy(new Error("Fayl yükləmə vaxtı bitdi")));
   });
 };
-
-const extractTitleFromMessage = (rawContent, fallbackName) => {
-  const clean = String(rawContent || "")
-    .replace(/```[\s\S]*?```/g, "")
-    .replace(/https?:\/\/\S+/gi, "")
-    .replace(/<@!?&\d+>/g, "")
-    .trim();
-
-  const firstLine = clean
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .find((l) => l.length > 0 && l.length <= 120);
-
-  if (firstLine) {
-    return firstLine.replace(/[*_`~#]+/g, "").trim().slice(0, 100);
-  }
-  return String(fallbackName || "source").replace(/\.[^/.]+$/, "").slice(0, 100);
-};
-
-const buildChannelStyledContent = (item) => {
-  const title = String(item.title || "source").trim();
-  const codeText = String(item.code || "").trim();
-  const styleMode = item.styleMode || "file_with_note";
-
-  if (styleMode === "inline_block" && codeText.length <= 1750) {
-    return `**${title}**\n\`\`\`lua\n${codeText}\n\`\`\``;
-  }
-  if (styleMode === "file_only") {
-    return "";
-  }
-  return `**${title}**`;
-};
-
-const parseSourceFromDiscordMessage = async (msg) => {
+const parseSourceFromDiscordMessage = async (msg, allowAnyFile = false) => {
   if (!msg || !msg.id) return null;
   if (msg.author && msg.author.bot) return null;
 
   const rawContent = String(msg.content || "").trim();
-  let extractedCode = "";
-  let extractedTitle = extractTitleFromMessage(rawContent, "source");
-  let styleMode = "file_with_note";
-
   const attachments = Array.isArray(msg.attachments) ? msg.attachments : [];
-  const scriptAtt = attachments.find(
-    (a) =>
-      a &&
-      a.url &&
-      /\.(lua|txt|luau|json|js|py|rbxm|rbxmx)$/i.test(String(a.filename || ""))
-  );
+  const downloadedFiles = [];
 
-  if (scriptAtt) {
+  for (const att of attachments) {
+    if (!att || !att.url) continue;
+    const fname = String(att.filename || "file.bin").trim() || "file.bin";
+    const isScriptOrText = /\.(lua|txt|luau|json|js|py|rbxm|rbxmx|html|css|xml|md)$/i.test(fname);
+    if (!allowAnyFile && !isScriptOrText) continue;
+
     try {
-      const fileContent = await httpsRequest(scriptAtt.url);
-      if (typeof fileContent === "string" && fileContent.trim().length > 5) {
-        extractedCode = fileContent.trim();
-        extractedTitle = extractTitleFromMessage(rawContent, scriptAtt.filename);
-        styleMode = rawContent.length > 0 ? "file_with_note" : "file_only";
+      const buf = await downloadBinaryBuffer(att.url);
+      if (buf && buf.length > 0 && buf.length <= 24 * 1024 * 1024) {
+        downloadedFiles.push({
+          filename: fname,
+          buffer: buf
+        });
       }
     } catch (_e) {}
   }
 
+  let extractedCode = "";
+  let extractedTitle = extractTitleFromMessage(rawContent, downloadedFiles[0] ? downloadedFiles[0].filename : "source");
+  let styleMode = downloadedFiles.length > 0 ? "file_with_note" : "inline_block";
+
+  if (downloadedFiles.length > 0) {
+    const firstText = downloadedFiles[0].buffer.toString("utf8").trim();
+    if (firstText.length > 0) {
+      extractedCode = firstText;
+    }
+    styleMode = rawContent.length > 0 ? "file_with_note" : "file_only";
+  }
+
   if (!extractedCode) {
     const codeMatch = rawContent.match(/```(?:lua|luau)?\s*([\s\S]*?)```/i);
-    if (codeMatch && codeMatch[1] && codeMatch[1].trim().length > 10) {
+    if (codeMatch && codeMatch[1] && codeMatch[1].trim().length > 5) {
       extractedCode = codeMatch[1].trim();
-      extractedTitle = extractTitleFromMessage(rawContent, "source");
+      styleMode = "inline_block";
+    } else if (allowAnyFile && rawContent.length > 0) {
+      extractedCode = rawContent;
       styleMode = "inline_block";
     }
   }
 
-  if (!extractedCode) return null;
+  if (downloadedFiles.length === 0 && !extractedCode) return null;
 
   return {
     uniqueId: `dc_${msg.id}`,
     title: extractedTitle,
+    note: rawContent,
     styleMode,
-    code: extractedCode
+    code: extractedCode,
+    files: downloadedFiles
+  };
+};
+
+const publishSourceToDiscord = async (channelId, item) => {
+  if (!channelId) return false;
+
+  const files = Array.isArray(item.files) ? item.files : [];
+  const codeText = String(item.code || "").trim();
+  const title = String(item.title || "source").trim().slice(0, 120);
+
+  let contentText = "";
+  if (typeof item.note === "string" && item.note.trim().length > 0) {
+    contentText = item.note.trim();
+  } else if (files.length === 0 && codeText) {
+    contentText = codeText.length <= 1850 ? `**${title}**\n\`\`\`lua\n${codeText}\n\`\`\`` : `**${title}**`;
+  } else if (files.length > 0 && item.styleMode !== "file_only") {
+    contentText = `**${title}**`;
+  }
+
+  if (files.length > 0) {
+    const boundary = "----AutoSourceBoundary" + Date.now().toString(16);
+    const payloadJson = JSON.stringify({ content: contentText.slice(0, 2000) });
+    const parts = [
+      Buffer.from(
+        `--${boundary}\r\n` +
+          `Content-Disposition: form-data; name="payload_json"\r\n` +
+          `Content-Type: application/json\r\n\r\n` +
+          `${payloadJson}\r\n`,
+        "utf8"
+      )
+    ];
+
+    files.slice(0, 10).forEach((f, idx) => {
+      const safeName = String(f.filename || `file_${idx + 1}.bin`).replace(/["\r\n]/g, "_");
+      parts.push(
+        Buffer.from(
+          `--${boundary}\r\n` +
+            `Content-Disposition: form-data; name="files[${idx}]"; filename="${safeName}"\r\n` +
+            `Content-Type: application/octet-stream\r\n\r\n`,
+          "utf8"
+        ),
+        f.buffer,
+        Buffer.from(`\r\n`, "utf8")
+      );
+    });
+
+    parts.push(Buffer.from(`--${boundary}--\r\n`, "utf8"));
+    const fullBody = Buffer.concat(parts);
+
+    await httpsRequest(
+      `${DISCORD_API_BASE}/channels/${channelId}/messages`,
+      "POST",
+      {
+        Authorization: `Bot ${DISCORD_BOT_TOKEN}`,
+        "Content-Type": `multipart/form-data; boundary=${boundary}`
+      },
+      fullBody,
+      true
+    );
+    return true;
+  }
+
+  if (!codeText && !contentText) return false;
+
+  if (codeText.length > 1750) {
+    const safeFileName =
+      title
+        .replace(/[^a-zA-Z0-9_-]+/g, "_")
+        .replace(/^_+|_+$/g, "")
+        .slice(0, 48) || "source";
+
+    const boundary = "----AutoSourceBoundary" + Date.now().toString(16);
+    const payloadJson = JSON.stringify({ content: `**${title}**` });
+    const part1 = Buffer.from(
+      `--${boundary}\r\nContent-Disposition: form-data; name="payload_json"\r\nContent-Type: application/json\r\n\r\n${payloadJson}\r\n`,
+      "utf8"
+    );
+    const part2Header = Buffer.from(
+      `--${boundary}\r\nContent-Disposition: form-data; name="files[0]"; filename="${safeFileName}.lua"\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n`,
+      "utf8"
+    );
+    const part2Body = Buffer.from(codeText, "utf8");
+    const endBoundary = Buffer.from(`\r\n--${boundary}--\r\n`, "utf8");
+
+    await httpsRequest(
+      `${DISCORD_API_BASE}/channels/${channelId}/messages`,
+      "POST",
+      {
+        Authorization: `Bot ${DISCORD_BOT_TOKEN}`,
+        "Content-Type": `multipart/form-data; boundary=${boundary}`
+      },
+      Buffer.concat([part1, part2Header, part2Body, endBoundary]),
+      true
+    );
+    return true;
+  }
+
+  await discordApi(`/channels/${channelId}/messages`, "POST", {
+    content: contentText.slice(0, 2000)
+  });
+  return true;
+};
+
+const scanWatchedChannelsAndGuilds = async (maxPerRun = 10) => {
+  if (!STATE.targetChannelId) {
+    return {
+      postedCount: 0,
+      scannedChannels: 0,
+      reason: "Hədəf kanal təyin edilməyib (/kanal-sec)"
+    };
+  }
+
+  let postedCount = 0;
+  let scannedChannels = 0;
+
+  const directChannelIds = Array.isArray(STATE.watchChannelIds) ? STATE.watchChannelIds : [];
+  for (const chIdRaw of directChannelIds) {
+    if (postedCount >= maxPerRun) break;
+    const chId = String(chIdRaw || "").trim();
+    if (!chId || chId === STATE.targetChannelId) continue;
+
+    try {
+      const messages = await discordApi(`/channels/${chId}/messages?limit=15`, "GET");
+      if (!Array.isArray(messages)) continue;
+      scannedChannels++;
+
+      for (const msg of messages.slice().reverse()) {
+        if (postedCount >= maxPerRun) break;
+        const msgId = `dc_${msg.id}`;
+        if (STATE.postedIds.includes(msgId)) continue;
+
+        const parsedItem = await parseSourceFromDiscordMessage(msg, true);
+        STATE.postedIds.push(msgId);
+        saveState();
+
+        if (parsedItem) {
+          const ok = await publishSourceToDiscord(STATE.targetChannelId, parsedItem);
+          if (ok) {
+            postedCount++;
+            await new Promise((r) => setTimeout(r, 1200));
+          }
+        }
+      }
+    } catch (_e) {}
+  }
+
+  const guildIds = Array.isArray(STATE.watchGuildIds) ? STATE.watchGuildIds : [];
+  for (const guildId of guildIds) {
+    if (postedCount >= maxPerRun) break;
+    try {
+      const channels = await discordApi(`/guilds/${guildId}/channels`, "GET");
+      if (!Array.isArray(channels)) continue;
+
+      const sourceChannels = channels
+        .filter((ch) => ch && ch.id && (ch.type === 0 || ch.type === 5))
+        .filter((ch) => isSourceRelatedChannelName(ch.name))
+        .slice(0, 25);
+
+      for (const ch of sourceChannels) {
+        if (postedCount >= maxPerRun) break;
+        const chId = String(ch.id);
+        if (chId === STATE.targetChannelId || directChannelIds.includes(chId)) continue;
+
+        try {
+          const messages = await discordApi(`/channels/${chId}/messages?limit=15`, "GET");
+          if (!Array.isArray(messages)) continue;
+          scannedChannels++;
+
+          for (const msg of messages.slice().reverse()) {
+            if (postedCount >= maxPerRun) break;
+            const msgId = `dc_${msg.id}`;
+            if (STATE.postedIds.includes(msgId)) continue;
+
+            const parsedItem = await parseSourceFromDiscordMessage(msg, true);
+            STATE.postedIds.push(msgId);
+            saveState();
+
+            if (parsedItem) {
+              const ok = await publishSourceToDiscord(STATE.targetChannelId, parsedItem);
+              if (ok) {
+                postedCount++;
+                await new Promise((r) => setTimeout(r, 1200));
+              }
+            }
+          }
+        } catch (_chErr) {}
+      }
+    } catch (_gErr) {}
+  }
+
+  return {
+    postedCount,
+    scannedChannels
   };
 };
 
@@ -410,7 +608,7 @@ const registerSlashCommands = async (appId) => {
       },
       {
         name: "menbe-elave-et",
-        description: "Əlavə olaraq konkret kanal ID-sini izlə",
+        description: "Başqa sunucudakı kanal ID-sini əlavə et (ordakı hər fayl/source atılır)",
         type: 1,
         options: [
           {
@@ -422,8 +620,21 @@ const registerSlashCommands = async (appId) => {
         ]
       },
       {
+        name: "menbe-sil",
+        description: "İzləmə siyahısından kanal ID-sini sil",
+        type: 1,
+        options: [
+          {
+            name: "kanal_id",
+            description: "Silinəcək kanalın ID-si",
+            type: 3,
+            required: true
+          }
+        ]
+      },
+      {
         name: "source-axtar",
-        description: "Əlavə etdiyin sunuculardakı kanalları indi yoxla və sourceləri at",
+        description: "Əlavə etdiyin kanal ID-lərini və sunucuları indi yoxla",
         type: 1
       },
       {
@@ -526,7 +737,7 @@ const connectDiscordGateway = () => {
         const msgId = `dc_${data.id}`;
         if (STATE.postedIds.includes(msgId)) return;
 
-        const parsedItem = await parseSourceFromDiscordMessage(data);
+        const parsedItem = await parseSourceFromDiscordMessage(data, isWatchedChannel);
         if (parsedItem) {
           STATE.postedIds.push(msgId);
           saveState();
@@ -596,7 +807,21 @@ const connectDiscordGateway = () => {
           await discordApi(`/interactions/${data.id}/${data.token}/callback`, "POST", {
             type: 4,
             data: {
-              content: `👀 **Mənbə kanalı əlavə edildi:** \`${watchId}\`\nBu kanalda nə source paylaşılırsa, eyni formada sənin kanalına göndəriləcək.`
+              content: `👀 **Kanal ID əlavə edildi:** \`${watchId}\`\nBu kanala hansı dosya və ya source atılsa, birbaşa sənin kanalına göndəriləcək. *(İzlənən kanal sayı: ${STATE.watchChannelIds.length})*`
+            }
+          });
+          return;
+        }
+
+        if (cmdName === "menbe-sil") {
+          const idOpt = options.find((o) => o.name === "kanal_id");
+          const removeId = idOpt ? String(idOpt.value || "").trim() : "";
+          STATE.watchChannelIds = (STATE.watchChannelIds || []).filter((id) => id !== removeId);
+          saveState();
+          await discordApi(`/interactions/${data.id}/${data.token}/callback`, "POST", {
+            type: 4,
+            data: {
+              content: `🗑️ **Kanal ID silindi:** \`${removeId}\` *(Qalan kanal sayı: ${STATE.watchChannelIds.length})*`
             }
           });
           return;
@@ -611,8 +836,8 @@ const connectDiscordGateway = () => {
             type: 4,
             data: {
               content: STATE.autoEnabled
-                ? "🟢 **Avtomatik sunucu izləmə AKTİV edildi!** (Hər 3 dəqiqədən bir yoxlanacaq)"
-                : "🔴 **Avtomatik sunucu izləmə DAYANDIRILDI.**"
+                ? "🟢 **Avtomatik izləmə AKTİV edildi!** (Hər 2 dəqiqədən bir yoxlanacaq)"
+                : "🔴 **Avtomatik izləmə DAYANDIRILDI.**"
             }
           });
           return;
@@ -623,10 +848,10 @@ const connectDiscordGateway = () => {
             type: 5
           });
 
-          const result = await scanWatchedGuildsForSources(5);
+          const result = await scanWatchedChannelsAndGuilds(10);
           const msg = result.reason
             ? `⚠️ ${result.reason}`
-            : `✅ Sunucu taraması bitdi! **${result.postedCount}** yeni source dosyası/kodu <#${STATE.targetChannelId}> kanalına atıldı. *(Sunucu: ${result.scannedGuilds} | Uyğun source kanalı: ${result.matchedChannels})*`;
+            : `✅ Tarama bitdi! **${result.postedCount}** yeni fayl/source <#${STATE.targetChannelId}> kanalına atıldı. *(Yoxlanan kanal: ${result.scannedChannels})*`;
 
           await discordApi(`/webhooks/${appId}/${data.token}/messages/@original`, "PATCH", {
             content: msg
@@ -665,10 +890,15 @@ server.listen(PORT, "0.0.0.0", () => {
   connectDiscordGateway();
 
   setInterval(() => {
-    if (STATE.autoEnabled && STATE.targetChannelId && STATE.watchGuildIds.length > 0) {
-      scanWatchedGuildsForSources(4).catch(() => {});
+    if (
+      STATE.autoEnabled &&
+      STATE.targetChannelId &&
+      ((Array.isArray(STATE.watchChannelIds) && STATE.watchChannelIds.length > 0) ||
+        (Array.isArray(STATE.watchGuildIds) && STATE.watchGuildIds.length > 0))
+    ) {
+      scanWatchedChannelsAndGuilds(8).catch(() => {});
     }
-  }, 3 * 60 * 1000);
+  }, 2 * 60 * 1000);
 
   const selfUrl = String(process.env.RENDER_EXTERNAL_URL || "").replace(/\/$/, "");
   if (selfUrl) {
