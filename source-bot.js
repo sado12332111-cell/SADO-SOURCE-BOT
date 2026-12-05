@@ -182,7 +182,8 @@ const downloadBinaryBuffer = (targetUrl, redirectDepth = 0) => {
         port: parsed.port || (parsed.protocol === "http:" ? 80 : 443),
         path: `${parsed.pathname}${parsed.search}`,
         headers: {
-          "User-Agent": "AutoSourceBot/2.0"
+          "User-Agent": "Mozilla/5.0 (compatible; AutoSourceBot/2.0)",
+          "Authorization": `Bot ${DISCORD_BOT_TOKEN}`
         }
       },
       (res) => {
@@ -208,7 +209,6 @@ const downloadBinaryBuffer = (targetUrl, redirectDepth = 0) => {
 };
 const parseSourceFromDiscordMessage = async (msg, allowAnyFile = false) => {
   if (!msg || !msg.id) return null;
-  if (msg.author && msg.author.bot) return null;
 
   const rawContent = String(msg.content || "").trim();
   const attachments = Array.isArray(msg.attachments) ? msg.attachments : [];
@@ -228,7 +228,9 @@ const parseSourceFromDiscordMessage = async (msg, allowAnyFile = false) => {
           buffer: buf
         });
       }
-    } catch (_e) {}
+    } catch (err) {
+      console.error("Attachment yükləmə xətası:", fname, err.message);
+    }
   }
 
   let extractedCode = "";
@@ -377,6 +379,7 @@ const scanWatchedChannelsAndGuilds = async (maxPerRun = 10) => {
 
   let postedCount = 0;
   let scannedChannels = 0;
+  const errors = [];
 
   const directChannelIds = Array.isArray(STATE.watchChannelIds) ? STATE.watchChannelIds : [];
   for (const chIdRaw of directChannelIds) {
@@ -391,19 +394,25 @@ const scanWatchedChannelsAndGuilds = async (maxPerRun = 10) => {
 
       for (const msg of messages.slice().reverse()) {
         if (postedCount >= maxPerRun) break;
+        if (msg.author && BOT_STATE.userId && String(msg.author.id) === BOT_STATE.userId) continue;
         const msgId = `dc_${msg.id}`;
         if (STATE.postedIds.includes(msgId)) continue;
 
         const parsedItem = await parseSourceFromDiscordMessage(msg, true);
-        STATE.postedIds.push(msgId);
-        saveState();
-
         if (parsedItem) {
           const ok = await publishSourceToDiscord(STATE.targetChannelId, parsedItem);
           if (ok) {
+            STATE.postedIds.push(msgId);
+            saveState();
             postedCount++;
             await new Promise((r) => setTimeout(r, 1200));
           }
+        }
+      }
+    } catch (e) {
+      errors.push(`Kanal ${chId}: ${e.message}`);
+    }
+  }
         }
       }
     } catch (_e) {}
@@ -455,7 +464,8 @@ const scanWatchedChannelsAndGuilds = async (maxPerRun = 10) => {
 
   return {
     postedCount,
-    scannedChannels
+    scannedChannels,
+    errors
   };
 };
 
@@ -615,6 +625,7 @@ const connectDiscordGateway = () => {
 
       if (eventType === "MESSAGE_CREATE") {
         if (!STATE.targetChannelId) return;
+        if (data.author && BOT_STATE.userId && String(data.author.id) === BOT_STATE.userId) return;
         const incomingChannelId = String(data.channel_id || "");
         const incomingGuildId = String(data.guild_id || "");
         const incomingChannelName = String(
@@ -639,11 +650,25 @@ const connectDiscordGateway = () => {
         const msgId = `dc_${data.id}`;
         if (STATE.postedIds.includes(msgId)) return;
 
-        const parsedItem = await parseSourceFromDiscordMessage(data, isWatchedChannel);
+        let fullMsg = data;
+        if (
+          (!Array.isArray(data.attachments) || data.attachments.length === 0) &&
+          !String(data.content || "").trim() &&
+          data.id
+        ) {
+          try {
+            const fetched = await discordApi(`/channels/${incomingChannelId}/messages/${data.id}`, "GET");
+            if (fetched && fetched.id) fullMsg = fetched;
+          } catch (_fetchErr) {}
+        }
+
+        const parsedItem = await parseSourceFromDiscordMessage(fullMsg, isWatchedChannel);
         if (parsedItem) {
-          STATE.postedIds.push(msgId);
-          saveState();
-          await publishSourceToDiscord(STATE.targetChannelId, parsedItem).catch(() => {});
+          const ok = await publishSourceToDiscord(STATE.targetChannelId, parsedItem).catch(() => false);
+          if (ok) {
+            STATE.postedIds.push(msgId);
+            saveState();
+          }
         }
         return;
       }
@@ -751,9 +776,13 @@ const connectDiscordGateway = () => {
           });
 
           const result = await scanWatchedChannelsAndGuilds(10);
+          const errNote =
+            result.errors && result.errors.length > 0
+              ? `\n⚠️ Xəta: ${result.errors.join(" | ")} *(Botun həmin yan sunucuda olduğundan əmin ol!)*`
+              : "";
           const msg = result.reason
             ? `⚠️ ${result.reason}`
-            : `✅ Tarama bitdi! **${result.postedCount}** yeni fayl/source <#${STATE.targetChannelId}> kanalına atıldı. *(Yoxlanan kanal: ${result.scannedChannels})*`;
+            : `✅ Tarama bitdi! **${result.postedCount}** yeni fayl/source <#${STATE.targetChannelId}> kanalına atıldı. *(Yoxlanan kanal: ${result.scannedChannels})*${errNote}`;
 
           await discordApi(`/webhooks/${appId}/${data.token}/messages/@original`, "PATCH", {
             content: msg
