@@ -70,59 +70,41 @@ const httpsRequest = (urlStr, method = "GET", headers = {}, bodyPayload = null, 
       {
         hostname: parsed.hostname,
         port: 443,
-        path: `${parsed.pathname}${parsed.search}`,
-        method,
-        headers: reqHeaders
-      },
-      (res) => {
-        if (isRawBuffer) {
-          const chunks = [];
-          res.on("data", (c) => chunks.push(c));
-          res.on("end", () => {
-            const buf = Buffer.concat(chunks);
-            if (res.statusCode >= 200 && res.statusCode < 300) {
-              let data = buf;
-              try {
-                const txt = buf.toString("utf8");
-                data = txt ? JSON.parse(txt) : null;
-              } catch (_e) {}
-              resolve(data);
-            } else {
-              reject(new Error(`HTTP ${res.statusCode}: ${buf.toString("utf8").slice(0, 120)}`));
-            }
-          });
-          return;
-        }
+        path: `${parsed.pathname}${parsed.search}`, method, headers: reqHeaders }, (res) => { if (isRawBuffer) { const chunks = []; res.on("data", (c) => chunks.push(c)); res.on("end", () => { const buf = Buffer.concat(chunks); if (res.statusCode >= 200 && res.statusCode < 300) { let data = buf; try { const txt = buf.toString("utf8"); data = txt ? JSON.parse(txt) : null; } catch (_e) {} resolve(data); } else { reject(new Error(`HTTP ${res.statusCode}: ${buf.toString("utf8").slice(0, 120)}`)); } }); return; }  let raw = ""; res.on("data", (c) => (raw += c)); res.on("end", () => { let data = raw; try { data = raw ? JSON.parse(raw) : null; } catch (_e) {} if (res.statusCode >= 200 && res.statusCode < 300) { resolve(data); } else { reject( new Error( `HTTP ${res.statusCode}: ${ typeof data === "object" && data && data.message ? data.message : String(raw \vert{}\vert{} "").slice(0, 120) }` ) ); } }); } );  req.on("error", reject); req.setTimeout(20000, () => req.destroy(new Error("Sorğu vaxtı bitdi"))); if (bodyPayload) req.write(bodyPayload); req.end(); }); };  const discordApi = (endpoint, method = "GET", body = null) => { return httpsRequest( `${DISCORD_API_BASE}${endpoint}`, method, { Authorization: `Bot ${DISCORD_BOT_TOKEN}` },
+    body,
+    false
+  );
+};
 
-        let raw = "";
-        res.on("data", (c) => (raw += c));
-        res.on("end", () => {
-          let data = raw;
-          try {
-            data = raw ? JSON.parse(raw) : null;
-          } catch (_e) {}
-          if (res.statusCode >= 200 && res.statusCode < 300) {
-            resolve(data);
-          } else {
-            reject(
-              new Error(
-                `HTTP ${res.statusCode}: ${
-                  typeof data === "object" && data && data.message
-                    ? data.message
-                    : String(raw || "").slice(0, 120)
-                }`
-              )
-            );
-          }
-        });
-      }
-    );
+const isSourceRelatedChannelName = (channelName) => {
+  const n = String(channelName || "").toLowerCase().trim();
+  if (!n) return false;
+  return (
+    n.includes("free-source") ||
+    n.includes("free_source") ||
+    n.includes("freesource") ||
+    n.includes("leak-source") ||
+    n.includes("leak_source") ||
+    n.includes("leaksource") ||
+    n.includes("leaks") ||
+    n.includes("leak") ||
+    n.includes("source") ||
+    n.includes("src")
+  );
+};
 
-    req.on("error", reject);
-    req.setTimeout(20000, () => req.destroy(new Error("Sorğu vaxtı bitdi")));
-    if (bodyPayload) req.write(bodyPayload);
-    req.end();
-  });
+const extractTitleFromMessage = (content, fallbackName = "source") => {
+  const cleanFallback = String(fallbackName || "source")
+    .replace(/\.[a-z0-9]+$/i, "")
+    .trim();
+  const lines = String(content || "")
+    .split(/\r?\n/)
+    .map((l) => l.replace(/[*_`#>~]/g, "").trim())
+    .filter((l) => l && !l.startsWith("```") && !l.startsWith("http"));
+  if (lines.length > 0 && lines[0].length <= 100) {
+    return lines[0];
+  }
+  return cleanFallback || "source";
 };
 
 const downloadBinaryBuffer = (targetUrl, redirectDepth = 0) => {
@@ -419,141 +401,6 @@ const scanWatchedChannelsAndGuilds = async (maxPerRun = 10) => {
   return {
     postedCount,
     scannedChannels
-  };
-};
-
-const publishSourceToDiscord = async (channelId, item) => {
-  if (!channelId) return false;
-
-  const codeText = String(item.code || "").trim();
-  if (!codeText || codeText.length < 15) return false;
-
-  const title = String(item.title || "source").trim().slice(0, 120);
-  const safeFileName =
-    title
-      .replace(/[^a-zA-Z0-9_-]+/g, "_")
-      .replace(/^_+|_+$/g, "")
-      .slice(0, 48) || "source";
-
-  const contentText = buildChannelStyledContent(item);
-  const attachAsFile = !(item.styleMode === "inline_block" && codeText.length <= 1750);
-
-  if (!attachAsFile) {
-    await discordApi(`/channels/${channelId}/messages`, "POST", {
-      content: contentText.slice(0, 2000)
-    });
-    return true;
-  }
-
-  const boundary = "----AutoSourceBoundary" + Date.now().toString(16);
-  const payloadJson = JSON.stringify({ content: contentText.slice(0, 2000) });
-
-  const part1 = Buffer.from(
-    `--${boundary}\r\n` +
-      `Content-Disposition: form-data; name="payload_json"\r\n` +
-      `Content-Type: application/json\r\n\r\n` +
-      `${payloadJson}\r\n`,
-    "utf8"
-  );
-
-  const part2Header = Buffer.from(
-    `--${boundary}\r\n` +
-      `Content-Disposition: form-data; name="files[0]"; filename="${safeFileName}.lua"\r\n` +
-      `Content-Type: text/plain; charset=utf-8\r\n\r\n`,
-    "utf8"
-  );
-
-  const part2Body = Buffer.from(codeText, "utf8");
-  const endBoundary = Buffer.from(`\r\n--${boundary}--\r\n`, "utf8");
-  const fullBody = Buffer.concat([part1, part2Header, part2Body, endBoundary]);
-
-  await httpsRequest(
-    `${DISCORD_API_BASE}/channels/${channelId}/messages`,
-    "POST",
-    {
-      Authorization: `Bot ${DISCORD_BOT_TOKEN}`,
-      "Content-Type": `multipart/form-data; boundary=${boundary}`
-    },
-    fullBody,
-    true
-  );
-
-  return true;
-};
-
-const scanWatchedGuildsForSources = async (maxPerRun = 5) => {
-  if (!STATE.targetChannelId) {
-    return {
-      postedCount: 0,
-      scannedGuilds: 0,
-      matchedChannels: 0,
-      reason: "Hədəf kanal təyin edilməyib (/kanal-sec)"
-    };
-  }
-
-  const guildIds = Array.isArray(STATE.watchGuildIds) ? STATE.watchGuildIds : [];
-  if (guildIds.length === 0) {
-    return {
-      postedCount: 0,
-      scannedGuilds: 0,
-      matchedChannels: 0,
-      reason: "İzlənəcək sunucu ID əlavə edilməyib (/sunucu-elave-et)"
-    };
-  }
-
-  let postedCount = 0;
-  let scannedGuilds = 0;
-  let matchedChannels = 0;
-
-  for (const guildId of guildIds) {
-    if (postedCount >= maxPerRun) break;
-    try {
-      const channels = await discordApi(`/guilds/${guildId}/channels`, "GET");
-      if (!Array.isArray(channels)) continue;
-      scannedGuilds++;
-
-      const sourceChannels = channels
-        .filter((ch) => ch && ch.id && (ch.type === 0 || ch.type === 5))
-        .filter((ch) => isSourceRelatedChannelName(ch.name))
-        .slice(0, 25);
-
-      matchedChannels += sourceChannels.length;
-
-      for (const ch of sourceChannels) {
-        if (postedCount >= maxPerRun) break;
-        const chId = String(ch.id);
-        if (chId === STATE.targetChannelId) continue;
-
-        try {
-          const messages = await discordApi(`/channels/${chId}/messages?limit=15`, "GET");
-          if (!Array.isArray(messages)) continue;
-
-          for (const msg of messages.slice().reverse()) {
-            if (postedCount >= maxPerRun) break;
-            const msgId = `dc_${msg.id}`;
-            if (STATE.postedIds.includes(msgId)) continue;
-
-            const parsedItem = await parseSourceFromDiscordMessage(msg);
-            STATE.postedIds.push(msgId);
-            saveState();
-
-            if (parsedItem) {
-              const ok = await publishSourceToDiscord(STATE.targetChannelId, parsedItem);
-              if (ok) {
-                postedCount++;
-                await new Promise((r) => setTimeout(r, 1500));
-              }
-            }
-          }
-        } catch (_chErr) {}
-      }
-    } catch (_gErr) {}
-  }
-
-  return {
-    postedCount,
-    scannedGuilds,
-    matchedChannels
   };
 };
 
