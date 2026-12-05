@@ -148,6 +148,13 @@ const isSourceRelatedChannelName = (channelName) => {
   );
 };
 
+const isImageAttachmentFile = (att) => {
+  const fname = String((att && att.filename) || "").toLowerCase().trim();
+  const ctype = String((att && att.content_type) || "").toLowerCase().trim();
+  if (ctype.startsWith("image/")) return true;
+  return /\.(png|jpe?g|gif|webp|bmp|tiff?|svg|ico|heic|heif)$/i.test(fname);
+};
+
 const extractTitleFromMessage = (content, fallbackName = "source") => {
   const cleanFallback = String(fallbackName || "source")
     .replace(/\.[a-z0-9]+$/i, "")
@@ -206,19 +213,21 @@ const downloadBinaryBuffer = (targetUrl, redirectDepth = 0) => {
     req.setTimeout(20000, () => req.destroy(new Error("Fayl yükləmə vaxtı bitdi")));
   });
 };
-const parseSourceFromDiscordMessage = async (msg, allowAnyFile = false) => {
+
+const parseSourceFromDiscordMessage = async (msg, _allowAnyFile = true) => {
   if (!msg || !msg.id) return null;
 
   const rawContent = String(msg.content || "").trim();
   const attachments = Array.isArray(msg.attachments) ? msg.attachments : [];
-  const embeds = Array.isArray(msg.embeds) ? msg.embeds : [];
+  if (attachments.length === 0) return null;
+
   const downloadedFiles = [];
 
   for (const att of attachments) {
     if (!att || !att.url) continue;
+    if (isImageAttachmentFile(att)) continue;
+
     const fname = String(att.filename || "file.bin").trim() || "file.bin";
-    const isScriptOrText = /\.(lua|txt|luau|json|js|py|rbxm|rbxmx|html|css|xml|md)$/i.test(fname);
-    if (!allowAnyFile && !isScriptOrText) continue;
 
     try {
       const buf = await downloadBinaryBuffer(att.url);
@@ -233,39 +242,14 @@ const parseSourceFromDiscordMessage = async (msg, allowAnyFile = false) => {
     }
   }
 
-  let extractedCode = "";
-  let extractedTitle = extractTitleFromMessage(rawContent, downloadedFiles[0] ? downloadedFiles[0].filename : "source");
-  let styleMode = downloadedFiles.length > 0 ? "file_with_note" : "inline_block";
+  if (downloadedFiles.length === 0) return null;
 
-  if (downloadedFiles.length > 0) {
-    const firstText = downloadedFiles[0].buffer.toString("utf8").trim();
-    if (firstText.length > 0) {
-      extractedCode = firstText;
-    }
-    styleMode = rawContent.length > 0 ? "file_with_note" : "file_only";
-  }
-
-  if (!extractedCode) {
-    const codeMatch = rawContent.match(/```(?:lua|luau)?\s*([\s\S]*?)```/i);
-    if (codeMatch && codeMatch[1] && codeMatch[1].trim().length > 5) {
-      extractedCode = codeMatch[1].trim();
-      styleMode = "inline_block";
-    } else if (allowAnyFile && rawContent.length > 0) {
-      extractedCode = rawContent;
-      styleMode = "inline_block";
-    }
-  }
-
-  if (downloadedFiles.length === 0 && !extractedCode && embeds.length === 0) return null;
+  const extractedTitle = extractTitleFromMessage(rawContent, downloadedFiles[0].filename);
 
   return {
     uniqueId: `dc_${msg.id}`,
     title: extractedTitle,
-    note: rawContent,
-    styleMode,
-    code: extractedCode,
-    files: downloadedFiles,
-    embeds: embeds.slice(0, 5)
+    files: downloadedFiles
   };
 };
 
@@ -273,104 +257,47 @@ const publishSourceToDiscord = async (channelId, item) => {
   if (!channelId) return false;
 
   const files = Array.isArray(item.files) ? item.files : [];
-  const embeds = Array.isArray(item.embeds) ? item.embeds : [];
-  const codeText = String(item.code || "").trim();
-  const title = String(item.title || "source").trim().slice(0, 120);
+  if (files.length === 0) return false;
 
-  let contentText = "";
-  if (typeof item.note === "string" && item.note.trim().length > 0) {
-    contentText = item.note.trim();
-  } else if (files.length === 0 && codeText) {
-    contentText = codeText.length <= 1850 ? `**${title}**\n\`\`\`lua\n${codeText}\n\`\`\`` : `**${title}**`;
-  } else if (files.length > 0 && item.styleMode !== "file_only") {
-    contentText = `**${title}**`;
-  }
+  const boundary = "----AutoSourceBoundary" + Date.now().toString(16);
+  const payloadJson = JSON.stringify({ content: "" });
+  const parts = [
+    Buffer.from(
+      `--${boundary}\r\n` +
+        `Content-Disposition: form-data; name="payload_json"\r\n` +
+        `Content-Type: application/json\r\n\r\n` +
+        `${payloadJson}\r\n`,
+      "utf8"
+    )
+  ];
 
-  if (files.length > 0) {
-    const boundary = "----AutoSourceBoundary" + Date.now().toString(16);
-    const payloadObj = { content: contentText.slice(0, 2000) };
-    if (embeds.length > 0) payloadObj.embeds = embeds;
-    const payloadJson = JSON.stringify(payloadObj);
-    const parts = [
+  files.slice(0, 10).forEach((f, idx) => {
+    const safeName = String(f.filename || `file_${idx + 1}.bin`).replace(/["\r\n]/g, "_");
+    parts.push(
       Buffer.from(
         `--${boundary}\r\n` +
-          `Content-Disposition: form-data; name="payload_json"\r\n` +
-          `Content-Type: application/json\r\n\r\n` +
-          `${payloadJson}\r\n`,
+          `Content-Disposition: form-data; name="files[${idx}]"; filename="${safeName}"\r\n` +
+          `Content-Type: application/octet-stream\r\n\r\n`,
         "utf8"
-      )
-    ];
-
-    files.slice(0, 10).forEach((f, idx) => {
-      const safeName = String(f.filename || `file_${idx + 1}.bin`).replace(/["\r\n]/g, "_");
-      parts.push(
-        Buffer.from(
-          `--${boundary}\r\n` +
-            `Content-Disposition: form-data; name="files[${idx}]"; filename="${safeName}"\r\n` +
-            `Content-Type: application/octet-stream\r\n\r\n`,
-          "utf8"
-        ),
-        f.buffer,
-        Buffer.from(`\r\n`, "utf8")
-      );
-    });
-
-    parts.push(Buffer.from(`--${boundary}--\r\n`, "utf8"));
-    const fullBody = Buffer.concat(parts);
-
-    await httpsRequest(
-      `${DISCORD_API_BASE}/channels/${channelId}/messages`,
-      "POST",
-      {
-        Authorization: `Bot ${DISCORD_BOT_TOKEN}`,
-        "Content-Type": `multipart/form-data; boundary=${boundary}`
-      },
-      fullBody,
-      true
+      ),
+      f.buffer,
+      Buffer.from(`\r\n`, "utf8")
     );
-    return true;
-  }
+  });
 
-  if (!codeText && !contentText && embeds.length === 0) return false;
+  parts.push(Buffer.from(`--${boundary}--\r\n`, "utf8"));
+  const fullBody = Buffer.concat(parts);
 
-  if (codeText.length > 1750) {
-    const safeFileName =
-      title
-        .replace(/[^a-zA-Z0-9_-]+/g, "_")
-        .replace(/^_+|_+$/g, "")
-        .slice(0, 48) || "source";
-
-    const boundary = "----AutoSourceBoundary" + Date.now().toString(16);
-    const payloadJson = JSON.stringify({ content: `**${title}**` });
-    const part1 = Buffer.from(
-      `--${boundary}\r\nContent-Disposition: form-data; name="payload_json"\r\nContent-Type: application/json\r\n\r\n${payloadJson}\r\n`,
-      "utf8"
-    );
-    const part2Header = Buffer.from(
-      `--${boundary}\r\nContent-Disposition: form-data; name="files[0]"; filename="${safeFileName}.lua"\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n`,
-      "utf8"
-    );
-    const part2Body = Buffer.from(codeText, "utf8");
-    const endBoundary = Buffer.from(`\r\n--${boundary}--\r\n`, "utf8");
-
-    await httpsRequest(
-      `${DISCORD_API_BASE}/channels/${channelId}/messages`,
-      "POST",
-      {
-        Authorization: `Bot ${DISCORD_BOT_TOKEN}`,
-        "Content-Type": `multipart/form-data; boundary=${boundary}`
-      },
-      Buffer.concat([part1, part2Header, part2Body, endBoundary]),
-      true
-    );
-    return true;
-  }
-
-  const msgBody = {};
-  if (contentText) msgBody.content = contentText.slice(0, 2000);
-  if (embeds.length > 0) msgBody.embeds = embeds;
-
-  await discordApi(`/channels/${channelId}/messages`, "POST", msgBody);
+  await httpsRequest(
+    `${DISCORD_API_BASE}/channels/${channelId}/messages`,
+    "POST",
+    {
+      Authorization: `Bot ${DISCORD_BOT_TOKEN}`,
+      "Content-Type": `multipart/form-data; boundary=${boundary}`
+    },
+    fullBody,
+    true
+  );
   return true;
 };
 
