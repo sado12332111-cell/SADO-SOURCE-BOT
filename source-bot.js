@@ -53,7 +53,7 @@ const httpsRequest = (urlStr, method = "GET", headers = {}, bodyPayload = null, 
   return new Promise((resolve, reject) => {
     const parsed = new URL(urlStr);
     const reqHeaders = {
-      "User-Agent": "AutoSourceBot/2.0 (Discord Bot)",
+      "User-Agent": "AutoSourceBot/2.0",
       ...headers
     };
 
@@ -70,7 +70,62 @@ const httpsRequest = (urlStr, method = "GET", headers = {}, bodyPayload = null, 
       {
         hostname: parsed.hostname,
         port: 443,
-        path: `${parsed.pathname}${parsed.search}`, method, headers: reqHeaders }, (res) => { if (isRawBuffer) { const chunks = []; res.on("data", (c) => chunks.push(c)); res.on("end", () => { const buf = Buffer.concat(chunks); if (res.statusCode >= 200 && res.statusCode < 300) { let data = buf; try { const txt = buf.toString("utf8"); data = txt ? JSON.parse(txt) : null; } catch (_e) {} resolve(data); } else { reject(new Error(`HTTP ${res.statusCode}: ${buf.toString("utf8").slice(0, 120)}`)); } }); return; }  let raw = ""; res.on("data", (c) => (raw += c)); res.on("end", () => { let data = raw; try { data = raw ? JSON.parse(raw) : null; } catch (_e) {} if (res.statusCode >= 200 && res.statusCode < 300) { resolve(data); } else { reject( new Error( `HTTP ${res.statusCode}: ${ typeof data === "object" && data && data.message ? data.message : String(raw \vert{}\vert{} "").slice(0, 120) }` ) ); } }); } );  req.on("error", reject); req.setTimeout(20000, () => req.destroy(new Error("Sorğu vaxtı bitdi"))); if (bodyPayload) req.write(bodyPayload); req.end(); }); };  const discordApi = (endpoint, method = "GET", body = null) => { return httpsRequest( `${DISCORD_API_BASE}${endpoint}`, method, { Authorization: `Bot ${DISCORD_BOT_TOKEN}` },
+        path: parsed.pathname + parsed.search,
+        method,
+        headers: reqHeaders
+      },
+      (res) => {
+        if (isRawBuffer) {
+          const chunks = [];
+          res.on("data", (c) => chunks.push(c));
+          res.on("end", () => {
+            const buf = Buffer.concat(chunks);
+            if (res.statusCode >= 200 && res.statusCode < 300) {
+              let data = buf;
+              try {
+                const txt = buf.toString("utf8");
+                data = txt ? JSON.parse(txt) : null;
+              } catch (_e) {}
+              resolve(data);
+            } else {
+              reject(new Error("HTTP " + res.statusCode));
+            }
+          });
+          return;
+        }
+
+        let raw = "";
+        res.on("data", (c) => (raw += c));
+        res.on("end", () => {
+          let data = raw;
+          try {
+            data = raw ? JSON.parse(raw) : null;
+          } catch (_e) {}
+          if (res.statusCode >= 200 && res.statusCode < 300) {
+            resolve(data);
+          } else {
+            const errText =
+              typeof data === "object" && data && data.message
+                ? data.message
+                : String(raw || "").slice(0, 120);
+            reject(new Error("HTTP " + res.statusCode + ": " + errText));
+          }
+        });
+      }
+    );
+
+    req.on("error", reject);
+    req.setTimeout(20000, () => req.destroy(new Error("Sorğu vaxtı bitdi")));
+    if (bodyPayload) req.write(bodyPayload);
+    req.end();
+  });
+};
+
+const discordApi = (endpoint, method = "GET", body = null) => {
+  return httpsRequest(
+    DISCORD_API_BASE + endpoint,
+    method,
+    { Authorization: "Bot " + DISCORD_BOT_TOKEN },
     body,
     false
   );
