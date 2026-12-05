@@ -21,6 +21,7 @@ const loadState = () => {
       const parsed = JSON.parse(fs.readFileSync(STATE_FILE, "utf8"));
       return {
         targetChannelId: String(parsed.targetChannelId || DEFAULT_TARGET_CHANNEL_ID || ""),
+        watchGuildIds: Array.isArray(parsed.watchGuildIds) ? parsed.watchGuildIds : [],
         watchChannelIds: Array.isArray(parsed.watchChannelIds) ? parsed.watchChannelIds : [],
         postedIds: Array.isArray(parsed.postedIds) ? parsed.postedIds : [],
         autoEnabled: parsed.autoEnabled !== false
@@ -29,6 +30,7 @@ const loadState = () => {
   } catch (_e) {}
   return {
     targetChannelId: DEFAULT_TARGET_CHANNEL_ID || "",
+    watchGuildIds: [],
     watchChannelIds: [],
     postedIds: [],
     autoEnabled: true
@@ -113,6 +115,36 @@ const discordApi = (endpoint, method = "GET", body = null) => {
   );
 };
 
+const SOURCE_CHANNEL_KEYWORDS = [
+  "free-source",
+  "freesource",
+  "free source",
+  "leak-source",
+  "leaksource",
+  "leak source",
+  "leaks",
+  "leak",
+  "source",
+  "sources",
+  "open-source",
+  "opensource"
+];
+
+const isSourceRelatedChannelName = (channelName) => {
+  const normalized = String(channelName || "")
+    .toLowerCase()
+    .replace(/[_-]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (!normalized) return false;
+
+  return SOURCE_CHANNEL_KEYWORDS.some((kw) => {
+    const cleanKw = kw.replace(/[_-]+/g, " ").trim();
+    return normalized.includes(cleanKw);
+  });
+};
+
 const extractTitleFromMessage = (rawContent, fallbackName) => {
   const clean = String(rawContent || "")
     .replace(/```[\s\S]*?```/g, "")
@@ -143,6 +175,53 @@ const buildChannelStyledContent = (item) => {
     return "";
   }
   return `**${title}**`;
+};
+
+const parseSourceFromDiscordMessage = async (msg) => {
+  if (!msg || !msg.id) return null;
+  if (msg.author && msg.author.bot) return null;
+
+  const rawContent = String(msg.content || "").trim();
+  let extractedCode = "";
+  let extractedTitle = extractTitleFromMessage(rawContent, "source");
+  let styleMode = "file_with_note";
+
+  const attachments = Array.isArray(msg.attachments) ? msg.attachments : [];
+  const scriptAtt = attachments.find(
+    (a) =>
+      a &&
+      a.url &&
+      /\.(lua|txt|luau|json|js|py|rbxm|rbxmx)$/i.test(String(a.filename || ""))
+  );
+
+  if (scriptAtt) {
+    try {
+      const fileContent = await httpsRequest(scriptAtt.url);
+      if (typeof fileContent === "string" && fileContent.trim().length > 5) {
+        extractedCode = fileContent.trim();
+        extractedTitle = extractTitleFromMessage(rawContent, scriptAtt.filename);
+        styleMode = rawContent.length > 0 ? "file_with_note" : "file_only";
+      }
+    } catch (_e) {}
+  }
+
+  if (!extractedCode) {
+    const codeMatch = rawContent.match(/```(?:lua|luau)?\s*([\s\S]*?)```/i);
+    if (codeMatch && codeMatch[1] && codeMatch[1].trim().length > 10) {
+      extractedCode = codeMatch[1].trim();
+      extractedTitle = extractTitleFromMessage(rawContent, "source");
+      styleMode = "inline_block";
+    }
+  }
+
+  if (!extractedCode) return null;
+
+  return {
+    uniqueId: `dc_${msg.id}`,
+    title: extractedTitle,
+    styleMode,
+    code: extractedCode
+  };
 };
 
 const publishSourceToDiscord = async (channelId, item) => {
@@ -204,139 +283,79 @@ const publishSourceToDiscord = async (channelId, item) => {
   return true;
 };
 
-const fetchFromScriptBlox = async () => {
-  const results = [];
-  const endpoints = [
-    "https://scriptblox.com/api/script/fetch?page=1&max=12",
-    "https://scriptblox.com/api/script/search?q=lua&mode=free&page=1"
-  ];
-
-  for (const url of endpoints) {
-    try {
-      const data = await httpsRequest(url);
-      const scripts =
-        data && data.result && Array.isArray(data.result.scripts) ? data.result.scripts : [];
-
-      for (const sc of scripts) {
-        const uniqueId = `sb_${sc._id || sc.slug}`;
-        if (STATE.postedIds.includes(uniqueId)) continue;
-        if (sc.isPatched) continue;
-
-        const scriptCode = String(sc.script || "").trim();
-        if (!scriptCode || scriptCode.length < 30) continue;
-
-        const titleStr = String(sc.title || "source").trim();
-        results.push({
-          uniqueId,
-          title: titleStr,
-          styleMode: "file_with_note",
-          code: scriptCode
-        });
-      }
-    } catch (err) {
-      console.error("ScriptBlox xətası:", err.message);
-    }
-  }
-  return results;
-};
-
-const fetchFromGitHub = async () => {
-  const results = [];
-  const queries = [
-    "roblox lua script extension:lua",
-    "luau script roblox extension:luau"
-  ];
-
-  for (const qText of queries) {
-    if (results.length >= 6) break;
-    try {
-      const q = encodeURIComponent(qText);
-      const data = await httpsRequest(
-        `https://api.github.com/search/repositories?q=${q}&sort=updated&order=desc&per_page=5`
-      );
-      const repos = data && Array.isArray(data.items) ? data.items : [];
-
-      for (const repo of repos) {
-        if (results.length >= 6) break;
-        const uniqueId = `gh_${repo.id}_${repo.pushed_at}`;
-        if (STATE.postedIds.includes(uniqueId)) continue;
-
-        try {
-          const contents = await httpsRequest(
-            `https://api.github.com/repos/${repo.full_name}/contents`
-          );
-          if (!Array.isArray(contents)) continue;
-
-          const luaFile = contents.find(
-            (f) =>
-              f &&
-              f.type === "file" &&
-              (f.name.endsWith(".lua") || f.name.endsWith(".luau")) &&
-              f.size > 40 &&
-              f.size < 200000 &&
-              f.download_url
-          );
-
-          if (luaFile) {
-            const rawCode = await httpsRequest(luaFile.download_url);
-            if (typeof rawCode === "string" && rawCode.trim().length > 30) {
-              const cleanRepo = String(repo.name || "source").trim();
-              const cleanFile = String(luaFile.name || "script.lua").trim();
-              results.push({
-                uniqueId,
-                title: `${cleanRepo} - ${cleanFile}`,
-                styleMode: "file_with_note",
-                code: rawCode.trim()
-              });
-            }
-          }
-        } catch (_repoErr) {}
-      }
-    } catch (err) {
-      console.error("GitHub xətası:", err.message);
-    }
-  }
-  return results;
-};
-
-const runAutoScrapeCycle = async (maxPerRun = 3) => {
+const scanWatchedGuildsForSources = async (maxPerRun = 5) => {
   if (!STATE.targetChannelId) {
     return {
       postedCount: 0,
-      sbCount: 0,
-      ghCount: 0,
+      scannedGuilds: 0,
+      matchedChannels: 0,
       reason: "Hədəf kanal təyin edilməyib (/kanal-sec)"
     };
   }
 
-  const sbItems = await fetchFromScriptBlox();
-  const ghItems = await fetchFromGitHub();
-  const allCandidates = [...ghItems, ...sbItems];
+  const guildIds = Array.isArray(STATE.watchGuildIds) ? STATE.watchGuildIds : [];
+  if (guildIds.length === 0) {
+    return {
+      postedCount: 0,
+      scannedGuilds: 0,
+      matchedChannels: 0,
+      reason: "İzlənəcək sunucu ID əlavə edilməyib (/sunucu-elave-et)"
+    };
+  }
 
   let postedCount = 0;
+  let scannedGuilds = 0;
+  let matchedChannels = 0;
 
-  for (const item of allCandidates) {
+  for (const guildId of guildIds) {
     if (postedCount >= maxPerRun) break;
-    if (STATE.postedIds.includes(item.uniqueId)) continue;
-
     try {
-      const ok = await publishSourceToDiscord(STATE.targetChannelId, item);
-      STATE.postedIds.push(item.uniqueId);
-      saveState();
+      const channels = await discordApi(`/guilds/${guildId}/channels`, "GET");
+      if (!Array.isArray(channels)) continue;
+      scannedGuilds++;
 
-      if (ok) {
-        postedCount++;
-        await new Promise((r) => setTimeout(r, 2500));
+      const sourceChannels = channels
+        .filter((ch) => ch && ch.id && (ch.type === 0 || ch.type === 5))
+        .filter((ch) => isSourceRelatedChannelName(ch.name))
+        .slice(0, 25);
+
+      matchedChannels += sourceChannels.length;
+
+      for (const ch of sourceChannels) {
+        if (postedCount >= maxPerRun) break;
+        const chId = String(ch.id);
+        if (chId === STATE.targetChannelId) continue;
+
+        try {
+          const messages = await discordApi(`/channels/${chId}/messages?limit=15`, "GET");
+          if (!Array.isArray(messages)) continue;
+
+          for (const msg of messages.slice().reverse()) {
+            if (postedCount >= maxPerRun) break;
+            const msgId = `dc_${msg.id}`;
+            if (STATE.postedIds.includes(msgId)) continue;
+
+            const parsedItem = await parseSourceFromDiscordMessage(msg);
+            STATE.postedIds.push(msgId);
+            saveState();
+
+            if (parsedItem) {
+              const ok = await publishSourceToDiscord(STATE.targetChannelId, parsedItem);
+              if (ok) {
+                postedCount++;
+                await new Promise((r) => setTimeout(r, 1500));
+              }
+            }
+          }
+        } catch (_chErr) {}
       }
-    } catch (err) {
-      console.error("Paylaşım xətası:", err.message);
-    }
+    } catch (_gErr) {}
   }
 
   return {
     postedCount,
-    sbCount: sbItems.length,
-    ghCount: ghItems.length
+    scannedGuilds,
+    matchedChannels
   };
 };
 
@@ -352,7 +371,7 @@ const registerSlashCommands = async (appId) => {
     await discordApi(`/applications/${appId}/commands`, "PUT", [
       {
         name: "kanal-sec",
-        description: "Tapılan təzə source kodların avtomatik atılacağı kanalı təyin et",
+        description: "Tapılan sourcelərin avtomatik göndəriləcəyi hədəf kanalı seç",
         type: 1,
         options: [
           {
@@ -364,13 +383,39 @@ const registerSlashCommands = async (appId) => {
         ]
       },
       {
+        name: "sunucu-elave-et",
+        description: "Sourceləri götürəcəyi Discord sunucu ID-sini əlavə et",
+        type: 1,
+        options: [
+          {
+            name: "sunucu_id",
+            description: "İzlənəcək sunucunun ID-si",
+            type: 3,
+            required: true
+          }
+        ]
+      },
+      {
+        name: "sunucu-sil",
+        description: "İzləmə siyahısından sunucu ID-sini sil",
+        type: 1,
+        options: [
+          {
+            name: "sunucu_id",
+            description: "Silinəcək sunucunun ID-si",
+            type: 3,
+            required: true
+          }
+        ]
+      },
+      {
         name: "menbe-elave-et",
-        description: "Başqa sunucuda/kanalda nə atılırsa, həmin tərzdə sənin kanalına atsın",
+        description: "Əlavə olaraq konkret kanal ID-sini izlə",
         type: 1,
         options: [
           {
             name: "kanal_id",
-            description: "İzlənəcək mənbə kanalının ID-si",
+            description: "İzlənəcək kanalın ID-si",
             type: 3,
             required: true
           }
@@ -378,12 +423,12 @@ const registerSlashCommands = async (appId) => {
       },
       {
         name: "source-axtar",
-        description: "İndi dərhal yeni open-source Lua skriptləri axtar və paylaş",
+        description: "Əlavə etdiyin sunuculardakı kanalları indi yoxla və sourceləri at",
         type: 1
       },
       {
         name: "auto-durum",
-        description: "Avtomatik source paylaşımını aç və ya bağla",
+        description: "Avtomatik sunucu taramasını aç və ya bağla",
         type: 1,
         options: [
           {
@@ -450,7 +495,7 @@ const connectDiscordGateway = () => {
 
       if (eventType === "READY") {
         BOT_STATE.userId = data.user && data.user.id ? String(data.user.id) : "";
-        console.log(`Auto Source Bot aktivdir! ID: ${BOT_STATE.userId}`);
+        console.log(`SADO Source Bot aktivdir! ID: ${BOT_STATE.userId}`);
         registerSlashCommands(BOT_STATE.userId);
         return;
       }
@@ -458,56 +503,34 @@ const connectDiscordGateway = () => {
       if (eventType === "MESSAGE_CREATE") {
         if (!STATE.targetChannelId) return;
         const incomingChannelId = String(data.channel_id || "");
+        const incomingGuildId = String(data.guild_id || "");
+        const incomingChannelName = String(
+          (data.channel && data.channel.name) || data.channel_name || ""
+        );
         if (incomingChannelId === STATE.targetChannelId) return;
-        if (!STATE.watchChannelIds.includes(incomingChannelId)) return;
+
+        const isWatchedChannel =
+          Array.isArray(STATE.watchChannelIds) && STATE.watchChannelIds.includes(incomingChannelId);
+        const isWatchedGuild =
+          incomingGuildId &&
+          Array.isArray(STATE.watchGuildIds) &&
+          STATE.watchGuildIds.includes(incomingGuildId);
+
+        if (!isWatchedChannel) {
+          if (!isWatchedGuild) return;
+          if (incomingChannelName && !isSourceRelatedChannelName(incomingChannelName)) {
+            return;
+          }
+        }
 
         const msgId = `dc_${data.id}`;
         if (STATE.postedIds.includes(msgId)) return;
 
-        const rawContent = String(data.content || "").trim();
-        let extractedCode = "";
-        let extractedTitle = extractTitleFromMessage(rawContent, "source");
-        let styleMode = "file_with_note";
-
-        const attachments = Array.isArray(data.attachments) ? data.attachments : [];
-        const scriptAtt = attachments.find(
-          (a) =>
-            a &&
-            a.url &&
-            (String(a.filename || "").endsWith(".lua") ||
-              String(a.filename || "").endsWith(".txt") ||
-              String(a.filename || "").endsWith(".luau"))
-        );
-
-        if (scriptAtt) {
-          try {
-            const fileContent = await httpsRequest(scriptAtt.url);
-            if (typeof fileContent === "string" && fileContent.trim().length > 15) {
-              extractedCode = fileContent.trim();
-              extractedTitle = extractTitleFromMessage(rawContent, scriptAtt.filename);
-              styleMode = rawContent.length > 0 ? "file_with_note" : "file_only";
-            }
-          } catch (_e) {}
-        }
-
-        if (!extractedCode) {
-          const codeMatch = rawContent.match(/```(?:lua|luau)?\s*([\s\S]*?)```/i);
-          if (codeMatch && codeMatch[1] && codeMatch[1].trim().length > 15) {
-            extractedCode = codeMatch[1].trim();
-            extractedTitle = extractTitleFromMessage(rawContent, "source");
-            styleMode = "inline_block";
-          }
-        }
-
-        if (extractedCode) {
+        const parsedItem = await parseSourceFromDiscordMessage(data);
+        if (parsedItem) {
           STATE.postedIds.push(msgId);
           saveState();
-          await publishSourceToDiscord(STATE.targetChannelId, {
-            uniqueId: msgId,
-            title: extractedTitle,
-            styleMode,
-            code: extractedCode
-          }).catch(() => {});
+          await publishSourceToDiscord(STATE.targetChannelId, parsedItem).catch(() => {});
         }
         return;
       }
@@ -526,7 +549,38 @@ const connectDiscordGateway = () => {
           await discordApi(`/interactions/${data.id}/${data.token}/callback`, "POST", {
             type: 4,
             data: {
-              content: `✅ **Hədəf kanal təyin edildi!** İzlədiyin kanallarda nə paylaşılırsa, <#${chosenChannelId}> kanalına avtomatik göndəriləcək.`
+              content: `✅ **Hədəf kanal təyin edildi!** İzlənən sunuculardakı sourcelər <#${chosenChannelId}> kanalına atılacaq.`
+            }
+          });
+          return;
+        }
+
+        if (cmdName === "sunucu-elave-et") {
+          const gOpt = options.find((o) => o.name === "sunucu_id");
+          const watchGuildId = gOpt ? String(gOpt.value || "").trim() : "";
+          if (watchGuildId && !STATE.watchGuildIds.includes(watchGuildId)) {
+            STATE.watchGuildIds.push(watchGuildId);
+            saveState();
+          }
+          await discordApi(`/interactions/${data.id}/${data.token}/callback`, "POST", {
+            type: 4,
+            data: {
+              content: `🏰 **Sunucu əlavə edildi:** \`${watchGuildId}\`\nBu sunucudakı kanallarda paylaşılan sourcelər avtomatik götürüləcək. *(Ümumi sunucu sayı: ${STATE.watchGuildIds.length})*`
+            }
+          });
+          return;
+        }
+
+        if (cmdName === "sunucu-sil") {
+          const gOpt = options.find((o) => o.name === "sunucu_id");
+          const removeGuildId = gOpt ? String(gOpt.value || "").trim() : "";
+          STATE.watchGuildIds = (STATE.watchGuildIds || []).filter((id) => id !== removeGuildId);
+          saveState();
+
+          await discordApi(`/interactions/${data.id}/${data.token}/callback`, "POST", {
+            type: 4,
+            data: {
+              content: `🗑️ **Sunucu silindi:** \`${removeGuildId}\` *(Qalan sunucu sayı: ${STATE.watchGuildIds.length})*`
             }
           });
           return;
@@ -542,7 +596,7 @@ const connectDiscordGateway = () => {
           await discordApi(`/interactions/${data.id}/${data.token}/callback`, "POST", {
             type: 4,
             data: {
-              content: `👀 **Mənbə kanalı əlavə edildi:** \`${watchId}\`\nBu sunucuda/kanalda nə source paylaşılırsa, eyni formada sənin kanalına göndəriləcək.`
+              content: `👀 **Mənbə kanalı əlavə edildi:** \`${watchId}\`\nBu kanalda nə source paylaşılırsa, eyni formada sənin kanalına göndəriləcək.`
             }
           });
           return;
@@ -557,8 +611,8 @@ const connectDiscordGateway = () => {
             type: 4,
             data: {
               content: STATE.autoEnabled
-                ? "🟢 **Avtomatik paylaşım AKTİV edildi!** (Hər 10 dəqiqədən bir yoxlanacaq)"
-                : "🔴 **Avtomatik paylaşım DAYANDIRILDI.**"
+                ? "🟢 **Avtomatik sunucu izləmə AKTİV edildi!** (Hər 3 dəqiqədən bir yoxlanacaq)"
+                : "🔴 **Avtomatik sunucu izləmə DAYANDIRILDI.**"
             }
           });
           return;
@@ -569,10 +623,10 @@ const connectDiscordGateway = () => {
             type: 5
           });
 
-          const result = await runAutoScrapeCycle(3);
+          const result = await scanWatchedGuildsForSources(5);
           const msg = result.reason
             ? `⚠️ ${result.reason}`
-            : `✅ Axtarış bitdi! **${result.postedCount}** yeni source <#${STATE.targetChannelId}> kanalına atıldı. *(GitHub: ${result.ghCount}, ScriptBlox: ${result.sbCount})*`;
+            : `✅ Sunucu taraması bitdi! **${result.postedCount}** yeni source dosyası/kodu <#${STATE.targetChannelId}> kanalına atıldı. *(Sunucu: ${result.scannedGuilds} | Uyğun source kanalı: ${result.matchedChannels})*`;
 
           await discordApi(`/webhooks/${appId}/${data.token}/messages/@original`, "PATCH", {
             content: msg
@@ -597,8 +651,9 @@ const server = http.createServer((req, res) => {
   res.end(
     JSON.stringify({
       ok: true,
-      bot: "AutoSourceBot",
+      bot: "SADO-SourceBot",
       targetChannelId: STATE.targetChannelId,
+      watchedGuilds: STATE.watchGuildIds,
       autoEnabled: STATE.autoEnabled,
       totalPosted: STATE.postedIds.length
     })
@@ -606,14 +661,14 @@ const server = http.createServer((req, res) => {
 });
 
 server.listen(PORT, "0.0.0.0", () => {
-  console.log(`Auto Source Bot ${PORT} portunda işləyir.`);
+  console.log(`SADO Source Bot ${PORT} portunda işləyir.`);
   connectDiscordGateway();
 
   setInterval(() => {
-    if (STATE.autoEnabled && STATE.targetChannelId) {
-      runAutoScrapeCycle(2).catch(() => {});
+    if (STATE.autoEnabled && STATE.targetChannelId && STATE.watchGuildIds.length > 0) {
+      scanWatchedGuildsForSources(4).catch(() => {});
     }
-  }, 10 * 60 * 1000);
+  }, 3 * 60 * 1000);
 
   const selfUrl = String(process.env.RENDER_EXTERNAL_URL || "").replace(/\/$/, "");
   if (selfUrl) {
