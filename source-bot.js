@@ -413,10 +413,6 @@ const scanWatchedChannelsAndGuilds = async (maxPerRun = 10) => {
       errors.push(`Kanal ${chId}: ${e.message}`);
     }
   }
-        }
-      }
-    } catch (_e) {}
-  }
 
   const guildIds = Array.isArray(STATE.watchGuildIds) ? STATE.watchGuildIds : [];
   for (const guildId of guildIds) {
