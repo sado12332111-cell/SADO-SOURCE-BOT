@@ -155,6 +155,13 @@ const isImageAttachmentFile = (att) => {
   return /\.(png|jpe?g|gif|webp|bmp|tiff?|svg|ico|heic|heif)$/i.test(fname);
 };
 
+const isVideoOrAudioAttachmentFile = (att) => {
+  const fname = String((att && att.filename) || "").toLowerCase().trim();
+  const ctype = String((att && att.content_type) || "").toLowerCase().trim();
+  if (ctype.startsWith("video/") || ctype.startsWith("audio/")) return true;
+  return /\.(mp4|mov|avi|mkv|webm|flv|wmv|m4v|3gp|mp3|wav|ogg|m4a|flac)$/i.test(fname);
+};
+
 const extractTitleFromMessage = (content, fallbackName = "source") => {
   const cleanFallback = String(fallbackName || "source")
     .replace(/\.[a-z0-9]+$/i, "")
@@ -221,12 +228,20 @@ const parseSourceFromDiscordMessage = async (msg, _allowAnyFile = true) => {
   const attachments = Array.isArray(msg.attachments) ? msg.attachments : [];
   if (attachments.length === 0) return null;
 
+  // Mesajda ən azı 1 ədəd real source/dosya (şəkil və video/səs olmayan fayl) olmalıdır
+  const realSourceAttachments = attachments.filter(
+    (att) => att && att.url && !isImageAttachmentFile(att) && !isVideoOrAudioAttachmentFile(att)
+  );
+  if (realSourceAttachments.length === 0) return null;
+
+  // Yalnız source faylı ilə EYNİ mesajda gələn şəkilləri də götür (videoları götürmə)
+  const validAttachments = attachments.filter(
+    (att) => att && att.url && !isVideoOrAudioAttachmentFile(att)
+  );
+
   const downloadedFiles = [];
 
-  for (const att of attachments) {
-    if (!att || !att.url) continue;
-    if (isImageAttachmentFile(att)) continue;
-
+  for (const att of validAttachments) {
     const fname = String(att.filename || "file.bin").trim() || "file.bin";
 
     try {
@@ -244,7 +259,8 @@ const parseSourceFromDiscordMessage = async (msg, _allowAnyFile = true) => {
 
   if (downloadedFiles.length === 0) return null;
 
-  const extractedTitle = extractTitleFromMessage(rawContent, downloadedFiles[0].filename);
+  const firstRealName = String(realSourceAttachments[0].filename || downloadedFiles[0].filename);
+  const extractedTitle = extractTitleFromMessage(rawContent, firstRealName);
 
   return {
     uniqueId: `dc_${msg.id}`,
